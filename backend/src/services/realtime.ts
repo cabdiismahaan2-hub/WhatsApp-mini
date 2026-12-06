@@ -7,6 +7,38 @@ import type { DataStore } from '../database/store.ts';
 import { verifySessionToken } from '../utilities/crypto.ts';
 import { logger } from '../utilities/logger.ts';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value);
+}
+
+function isValidSdp(value: unknown): value is { type: string; sdp: string } {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.type === 'string' &&
+    ['offer', 'answer', 'pranswer', 'rollback'].includes(candidate.type) &&
+    typeof candidate.sdp === 'string' &&
+    candidate.sdp.length > 0 &&
+    candidate.sdp.length <= 65536
+  );
+}
+
+function isValidIceCandidate(value: unknown): boolean {
+  if (value === null) return true;
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.candidate === 'string' &&
+    candidate.candidate.length <= 4096 &&
+    (candidate.sdpMid === undefined || candidate.sdpMid === null || typeof candidate.sdpMid === 'string') &&
+    (candidate.sdpMLineIndex === undefined ||
+      candidate.sdpMLineIndex === null ||
+      typeof candidate.sdpMLineIndex === 'number')
+  );
+}
+
 interface AuthedSocket extends Socket {
   user?: UserProfile;
 }
@@ -28,6 +60,7 @@ export class RealtimeService {
         credentials: true,
       },
       transports: ['websocket', 'polling'],
+      maxHttpBufferSize: 256 * 1024,
     });
 
     this.setupAuthMiddleware();
@@ -85,6 +118,29 @@ export class RealtimeService {
     });
   }
 
+  private async authorizeCallSignal(
+    callId: unknown,
+    actorId: string,
+    toUserId: unknown,
+  ): Promise<{ callId: string; peerId: string } | null> {
+    if (!isUuid(callId) || !isUuid(toUserId) || actorId === toUserId) {
+      return null;
+    }
+    const call = await this.store.getCallById(callId);
+    if (!call) return null;
+    if (call.status !== 'ringing' && call.status !== 'accepted') return null;
+
+    const isCaller = call.callerId === actorId && call.calleeId === toUserId;
+    const isCallee = call.calleeId === actorId && call.callerId === toUserId;
+    if (!isCaller && !isCallee) return null;
+
+    if (await this.store.isBlockedBetween(call.callerId, call.calleeId)) {
+      return null;
+    }
+
+    return { callId: call.id, peerId: toUserId };
+  }
+
   private setupListeners(): void {
     this.io.on('connection', async (socket: AuthedSocket) => {
       const user = socket.user;
@@ -107,20 +163,17 @@ export class RealtimeService {
       }
 
       await this.store.setOnlineStatus(user.id, true);
-      this.io.emit('presence:update', {
-        userId: user.id,
-        isOnline: true,
-        lastSeenAt: new Date().toISOString(),
-      });
+      const latestUser = (await this.store.getUserById(user.id)) || user;
+      this.emitPresenceUpdate(latestUser, true);
 
       socket.on('conversation:join', async (payload: { conversationId: string }) => {
-        if (payload?.conversationId && (await this.store.isMember(payload.conversationId, user.id))) {
+        if (isUuid(payload?.conversationId) && (await this.store.isMember(payload.conversationId, user.id))) {
           socket.join(`conversation:${payload.conversationId}`);
         }
       });
 
       socket.on('typing:start', async (payload: { conversationId: string }) => {
-        if (!payload?.conversationId) return;
+        if (!isUuid(payload?.conversationId)) return;
         if (!(await this.store.isMember(payload.conversationId, user.id))) return;
         socket.to(`conversation:${payload.conversationId}`).emit('typing:update', {
           conversationId: payload.conversationId,
@@ -131,7 +184,7 @@ export class RealtimeService {
       });
 
       socket.on('typing:stop', async (payload: { conversationId: string }) => {
-        if (!payload?.conversationId) return;
+        if (!isUuid(payload?.conversationId)) return;
         if (!(await this.store.isMember(payload.conversationId, user.id))) return;
         socket.to(`conversation:${payload.conversationId}`).emit('typing:update', {
           conversationId: payload.conversationId,
@@ -141,43 +194,87 @@ export class RealtimeService {
         });
       });
 
-      // Real WebRTC Signaling Events (Offer, Answer, ICE Candidate, Hangup/Reject)
-      socket.on('call:offer', (payload: { callId: string; toUserId: string; sdp: unknown }) => {
-        if (!payload?.toUserId || !payload?.callId) return;
-        this.io.to(`user:${payload.toUserId}`).emit('call:offer', {
-          callId: payload.callId,
+      socket.on('call:join', async (payload: { callId: string }) => {
+        if (!isUuid(payload?.callId)) return;
+        const call = await this.store.getCallById(payload.callId);
+        if (
+          call &&
+          (call.status === 'ringing' || call.status === 'accepted') &&
+          (call.callerId === user.id || call.calleeId === user.id)
+        ) {
+          socket.join(`call:${call.id}`);
+        }
+      });
+
+      // Verified WebRTC Signaling Events (Offer, Answer, ICE Candidate, Hangup/Reject)
+      socket.on('call:offer', async (payload: { callId: string; toUserId: string; sdp: unknown }) => {
+        const authorized = await this.authorizeCallSignal(payload?.callId, user.id, payload?.toUserId);
+        if (!authorized || !isValidSdp(payload?.sdp)) {
+          socket.emit('call:error', {
+            callId: payload?.callId,
+            error: 'Unauthorized or invalid call offer',
+            message: 'Unauthorized or invalid call offer',
+          });
+          return;
+        }
+        socket.join(`call:${authorized.callId}`);
+        this.io.to(`user:${authorized.peerId}`).emit('call:offer', {
+          callId: authorized.callId,
           fromUserId: user.id,
           sdp: payload.sdp,
         });
       });
 
-      socket.on('call:answer', (payload: { callId: string; toUserId: string; sdp: unknown }) => {
-        if (!payload?.toUserId || !payload?.callId) return;
-        this.io.to(`user:${payload.toUserId}`).emit('call:answer', {
-          callId: payload.callId,
+      socket.on('call:answer', async (payload: { callId: string; toUserId: string; sdp: unknown }) => {
+        const authorized = await this.authorizeCallSignal(payload?.callId, user.id, payload?.toUserId);
+        if (!authorized || !isValidSdp(payload?.sdp)) {
+          socket.emit('call:error', {
+            callId: payload?.callId,
+            error: 'Unauthorized or invalid call answer',
+            message: 'Unauthorized or invalid call answer',
+          });
+          return;
+        }
+        socket.join(`call:${authorized.callId}`);
+        this.io.to(`user:${authorized.peerId}`).emit('call:answer', {
+          callId: authorized.callId,
           fromUserId: user.id,
           sdp: payload.sdp,
         });
       });
 
-      socket.on('call:ice-candidate', (payload: { callId: string; toUserId: string; candidate: unknown }) => {
-        if (!payload?.toUserId || !payload?.callId) return;
-        this.io.to(`user:${payload.toUserId}`).emit('call:ice-candidate', {
-          callId: payload.callId,
+      socket.on('call:ice-candidate', async (payload: { callId: string; toUserId: string; candidate: unknown }) => {
+        const authorized = await this.authorizeCallSignal(payload?.callId, user.id, payload?.toUserId);
+        if (!authorized || !isValidIceCandidate(payload?.candidate)) {
+          return;
+        }
+        this.io.to(`user:${authorized.peerId}`).emit('call:ice-candidate', {
+          callId: authorized.callId,
           fromUserId: user.id,
           candidate: payload.candidate,
         });
       });
 
-      socket.on('call:end', async (payload: { callId: string; toUserId: string }) => {
-        if (!payload?.toUserId || !payload?.callId) return;
+      socket.on('call:end', async (payload: { callId: string; toUserId?: string }) => {
+        if (!isUuid(payload?.callId)) return;
         try {
+          const call = await this.store.getCallById(payload.callId);
+          if (!call || (call.callerId !== user.id && call.calleeId !== user.id)) {
+            socket.emit('call:error', {
+              callId: payload.callId,
+              error: 'Not a participant in this call',
+              message: 'Not a participant in this call',
+            });
+            return;
+          }
           const updated = await this.store.updateCallStatus(payload.callId, user.id, 'ended');
-          this.io.to(`user:${payload.toUserId}`).emit('call:ended', {
+          const peerId = updated.callerId === user.id ? updated.calleeId : updated.callerId;
+          this.io.to(`user:${peerId}`).emit('call:ended', {
             callId: payload.callId,
             fromUserId: user.id,
             call: updated,
           });
+          this.io.to(`user:${peerId}`).emit('call:status', { call: updated });
         } catch (err) {
           logger.warn('Failed to end call via socket', {
             callId: payload.callId,
@@ -193,14 +290,22 @@ export class RealtimeService {
           if (set.size === 0) {
             this.activeConnections.delete(user.id);
             await this.store.setOnlineStatus(user.id, false);
-            this.io.emit('presence:update', {
-              userId: user.id,
-              isOnline: false,
-              lastSeenAt: new Date().toISOString(),
-            });
+            const current = (await this.store.getUserById(user.id)) || user;
+            this.emitPresenceUpdate(current, false);
           }
         }
       });
+    });
+  }
+
+  emitPresenceUpdate(user: UserProfile, isOnline: boolean): void {
+    if (user.privacy.lastSeenVisibility === 'nobody') {
+      return;
+    }
+    this.io.emit('presence:update', {
+      userId: user.id,
+      isOnline,
+      lastSeenAt: new Date().toISOString(),
     });
   }
 

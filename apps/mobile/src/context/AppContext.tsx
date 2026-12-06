@@ -21,12 +21,15 @@ interface AppContextValue {
   isDark: boolean;
   conversations: Conversation[];
   incomingCall: CallRecord | null;
+  activeCall: CallRecord | null;
   setLanguage: (lang: SupportedLanguage) => Promise<void>;
   setThemeMode: (mode: ThemeMode) => void;
   loginWithToken: (token: string, profile: UserProfile) => Promise<void>;
   refreshConversations: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   logout: () => Promise<void>;
+  startOutgoingCall: (params: { calleeId: string; conversationId?: string; type: 'voice' | 'video' }) => Promise<CallRecord>;
+  setActiveCall: (call: CallRecord | null) => void;
   clearIncomingCall: () => void;
 }
 
@@ -40,6 +43,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [themeMode, setThemeMode] = useState<ThemeMode>('system');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [incomingCall, setIncomingCall] = useState<CallRecord | null>(null);
+  const [activeCall, setActiveCall] = useState<CallRecord | null>(null);
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemScheme === 'dark');
 
@@ -67,11 +71,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       socket.on('conversation:updated', () => {
         void refreshConversations();
       });
+      socket.on('presence:update', () => {
+        void refreshConversations();
+      });
       socket.on('call:incoming', (payload: { call: CallRecord }) => {
         setIncomingCall(payload.call);
       });
-      socket.on('call:ended', () => {
-        setIncomingCall(null);
+      socket.on('call:status', (payload: { call: CallRecord }) => {
+        if (payload.call.status === 'rejected' || payload.call.status === 'ended' || payload.call.status === 'missed') {
+          setIncomingCall((prev) => (prev?.id === payload.call.id ? null : prev));
+          setActiveCall((prev) => (prev?.id === payload.call.id ? null : prev));
+        } else if (payload.call.status === 'accepted') {
+          setActiveCall((prev) => (prev?.id === payload.call.id ? payload.call : prev));
+        }
+      });
+      socket.on('call:ended', (payload: { callId: string }) => {
+        setIncomingCall((prev) => (prev?.id === payload.callId ? null : prev));
+        setActiveCall((prev) => (prev?.id === payload.callId ? null : prev));
       });
     },
     [refreshConversations],
@@ -111,6 +127,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLanguage = async (lang: SupportedLanguage) => {
     setLanguageState(lang);
     I18nManager.allowRTL(isRTL(lang));
+    I18nManager.forceRTL(isRTL(lang));
     if (user) {
       const res = await apiRequest<{ user: UserProfile }>('/users/me', {
         method: 'PATCH',
@@ -118,6 +135,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       setUser(res.user);
     }
+  };
+
+  const startOutgoingCall = async (params: {
+    calleeId: string;
+    conversationId?: string;
+    type: 'voice' | 'video';
+  }): Promise<CallRecord> => {
+    const res = await apiRequest<{ call: CallRecord }>('/calls', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    setActiveCall(res.call);
+    return res.call;
   };
 
   const logout = async () => {
@@ -130,6 +160,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await setStoredToken('');
     setUser(null);
     setConversations([]);
+    setIncomingCall(null);
+    setActiveCall(null);
   };
 
   return (
@@ -143,12 +175,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isDark,
         conversations,
         incomingCall,
+        activeCall,
         setLanguage,
         setThemeMode,
         loginWithToken,
         refreshConversations,
         refreshProfile,
         logout,
+        startOutgoingCall,
+        setActiveCall,
         clearIncomingCall: () => setIncomingCall(null),
       }}
     >

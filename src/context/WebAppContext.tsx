@@ -131,6 +131,11 @@ export function WebAppProvider({ children }: { children: React.ReactNode }) {
       socket.on('call:incoming', (payload: { call: CallRecord }) => {
         setIncomingCall(payload.call);
       });
+      socket.on('call:status', (payload: { call: CallRecord }) => {
+        if (payload.call && ['rejected', 'ended', 'missed'].includes(payload.call.status)) {
+          setIncomingCall((prev) => (prev?.id === payload.call.id ? null : prev));
+        }
+      });
       socket.on('call:ended', () => {
         setIncomingCall(null);
       });

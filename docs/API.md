@@ -44,9 +44,9 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 - `POST /api/groups/join/:inviteCode` — Join group via invite code.
 
 ## Media
-- `POST /api/media/authorize-upload` — Validate membership & issue signed upload + read URLs.
-- `POST /api/media/upload-direct` — Direct multipart upload in local storage mode.
-- `GET /api/media/file` — Serve signed local file after HMAC signature & expiry check.
+- `POST /api/media/authorize-upload` — Validate membership & admin rights (`group-avatars`), enforce MIME allowlists and per-bucket byte limits, and issue signed upload + read URLs.
+- `POST /api/media/upload-direct` — Direct multipart upload in local storage mode with strict MIME/size checks.
+- `GET /api/media/file` — Serve signed local file after HMAC signature & expiry check with `X-Content-Type-Options: nosniff` and safe `Content-Disposition`.
 
 ## Status, Calls & Notifications
 - `GET /api/statuses` — List non-expired (24h) visible statuses.
@@ -55,12 +55,12 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 - `DELETE /api/statuses/:id` — Delete own status.
 - `GET /api/calls/ice-servers` — Retrieve configured STUN/TURN ICE servers.
 - `GET /api/calls` — List user's call history.
-- `POST /api/calls` — Initiate voice or video call & notify callee via Socket.IO + Push.
-- `PATCH /api/calls/:id` — Update call status (`accepted`, `rejected`, `ended`, `missed`).
+- `POST /api/calls` — Initiate voice or video call & notify callee via Socket.IO + Push (rate-limited).
+- `PATCH /api/calls/:id` — Update call status (`accepted`, `rejected`, `ended`, `missed`) with strict participant and state-transition checks.
 - `POST /api/notifications/device-token` — Register Expo push token.
 - `GET /api/notifications` — List notifications.
 - `PATCH /api/notifications/:id/read` — Mark notification read.
 
 ## Socket.IO Events
-- Client emits: `conversation:join`, `typing:start`, `typing:stop`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:end`
-- Server emits: `message:new`, `message:updated`, `message:receipt`, `typing:update`, `presence:update`, `conversation:updated`, `conversation:removed`, `call:incoming`, `call:status`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:ended`
+- Client emits: `conversation:join`, `call:join`, `typing:start`, `typing:stop`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:end`
+- Server emits: `message:new`, `message:updated`, `message:receipt`, `typing:update`, `presence:update`, `conversation:updated`, `conversation:removed`, `call:incoming`, `call:status`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:ended`, `call:error`

@@ -356,62 +356,86 @@ export function ChatWorkspace({
 
   const toggleArchive = async () => {
     if (!conversation) return;
-    await webApi(`/conversations/${conversation.id}/flags`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isArchived: !myMembership?.isArchived }),
-    });
-    await refreshConversations();
-    await loadChat();
+    try {
+      await webApi(`/conversations/${conversation.id}/flags`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isArchived: !myMembership?.isArchived }),
+      });
+      await refreshConversations();
+      await loadChat();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update archive status');
+    }
   };
 
   const toggleMute = async () => {
     if (!conversation) return;
-    await webApi(`/conversations/${conversation.id}/flags`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isMuted: !myMembership?.isMuted }),
-    });
-    await refreshConversations();
-    await loadChat();
+    try {
+      await webApi(`/conversations/${conversation.id}/flags`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isMuted: !myMembership?.isMuted }),
+      });
+      await refreshConversations();
+      await loadChat();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update mute status');
+    }
   };
 
   const blockPeer = async () => {
     if (!peerMember) return;
-    await webApi(`/users/${peerMember.userId}/block`, { method: 'POST' });
-    setSelectedConversationId(null);
-    await refreshConversations();
+    try {
+      await webApi(`/users/${peerMember.userId}/block`, { method: 'POST' });
+      setSelectedConversationId(null);
+      await refreshConversations();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to block user');
+    }
   };
 
   const reportPeer = async () => {
     if (!peerMember) return;
-    await webApi('/users/report', {
-      method: 'POST',
-      body: JSON.stringify({
-        reportedUserId: peerMember.userId,
-        reason: 'Reported from conversation',
-      }),
-    });
-    setErrorMsg('Warbixinta xadgudubka waa la gudbiyay.');
+    try {
+      await webApi('/users/report', {
+        method: 'POST',
+        body: JSON.stringify({
+          reportedUserId: peerMember.userId,
+          reason: 'Reported from conversation',
+        }),
+      });
+      setErrorMsg('Warbixinta xadgudubka waa la gudbiyay.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to submit report');
+    }
   };
 
   const openGroupPanel = async () => {
     setShowGroupDrawer(true);
-    const res = await webApi<{ users: UserProfile[] }>('/users/search');
-    setAllUsers(res.users);
+    try {
+      const res = await webApi<{ users: UserProfile[] }>('/users/search');
+      setAllUsers(res.users);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load users');
+    }
   };
 
   const forwardToConversation = async (targetConvId: string) => {
     if (!forwardingMsg) return;
-    await webApi('/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        conversationId: targetConvId,
-        type: 'text',
-        content: forwardingMsg.content || '[Media]',
-        forwardedFromMessageId: forwardingMsg.id,
-      }),
-    });
-    setForwardingMsg(null);
-    await refreshConversations();
+    try {
+      await webApi('/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversationId: targetConvId,
+          type: 'text',
+          content: forwardingMsg.content || '[Media]',
+          forwardedFromMessageId: forwardingMsg.id,
+        }),
+      });
+      setForwardingMsg(null);
+      await refreshConversations();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to forward message');
+    }
   };
 
   return (
@@ -640,12 +664,16 @@ export function ChatWorkspace({
                         <button
                           key={emoji}
                           type="button"
-                          onClick={() =>
-                            void webApi(`/messages/${msg.id}/reactions`, {
-                              method: 'POST',
-                              body: JSON.stringify({ emoji }),
-                            })
-                          }
+                          onClick={async () => {
+                            try {
+                              await webApi(`/messages/${msg.id}/reactions`, {
+                                method: 'POST',
+                                body: JSON.stringify({ emoji }),
+                              });
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to react');
+                            }
+                          }}
                           className="hover:scale-110 transition-transform"
                         >
                           {emoji} <span className="font-mono-tabular text-[11px]">{count}</span>
@@ -678,12 +706,16 @@ export function ChatWorkspace({
                       <button
                         key={em}
                         type="button"
-                        onClick={() =>
-                          void webApi(`/messages/${msg.id}/reactions`, {
-                            method: 'POST',
-                            body: JSON.stringify({ emoji: em }),
-                          })
-                        }
+                        onClick={async () => {
+                          try {
+                            await webApi(`/messages/${msg.id}/reactions`, {
+                              method: 'POST',
+                              body: JSON.stringify({ emoji: em }),
+                            });
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'Unable to react');
+                          }
+                        }}
                         className="hover:scale-125 transition-transform"
                       >
                         {em}
@@ -710,7 +742,13 @@ export function ChatWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void webApi(`/messages/${msg.id}`, { method: 'DELETE' })}
+                          onClick={async () => {
+                            try {
+                              await webApi(`/messages/${msg.id}`, { method: 'DELETE' });
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to delete message');
+                            }
+                          }}
                           title={t.delete}
                           className="hover:text-red-600"
                         >
@@ -767,10 +805,11 @@ export function ChatWorkspace({
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
             title={t.attachFile}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-50"
           >
             <Paperclip className="w-5 h-5" />
           </button>
+          {uploading ? <span className="text-xs font-medium text-[#0B6E4F] shrink-0">{t.loading}</span> : null}
 
           <input
             value={inputText}
@@ -876,11 +915,15 @@ export function ChatWorkspace({
                   type="checkbox"
                   checked={conversation.onlyAdminsCanSend}
                   onChange={async (e) => {
-                    const res = await webApi<{ group: Conversation }>(`/groups/${conversation.id}`, {
-                      method: 'PATCH',
-                      body: JSON.stringify({ onlyAdminsCanSend: e.target.checked }),
-                    });
-                    setConversation(res.group);
+                    try {
+                      const res = await webApi<{ group: Conversation }>(`/groups/${conversation.id}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ onlyAdminsCanSend: e.target.checked }),
+                      });
+                      setConversation(res.group);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Unable to update group setting');
+                    }
                   }}
                 />
               </label>
@@ -904,17 +947,21 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
-                            const res = await webApi<{ group: Conversation }>(
-                              `/groups/${conversation.id}/members/${m.userId}`,
-                              {
-                                method: 'PATCH',
-                                body: JSON.stringify({
-                                  userId: m.userId,
-                                  role: m.role === 'admin' ? 'member' : 'admin',
-                                }),
-                              },
-                            );
-                            setConversation(res.group);
+                            try {
+                              const res = await webApi<{ group: Conversation }>(
+                                `/groups/${conversation.id}/members/${m.userId}`,
+                                {
+                                  method: 'PATCH',
+                                  body: JSON.stringify({
+                                    userId: m.userId,
+                                    role: m.role === 'admin' ? 'member' : 'admin',
+                                  }),
+                                },
+                              );
+                              setConversation(res.group);
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to update member role');
+                            }
                           }}
                           className="text-[#0B6E4F] font-semibold"
                         >
@@ -923,10 +970,14 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={async () => {
-                            await webApi(`/groups/${conversation.id}/members/${m.userId}`, {
-                              method: 'DELETE',
-                            });
-                            await loadChat();
+                            try {
+                              await webApi(`/groups/${conversation.id}/members/${m.userId}`, {
+                                method: 'DELETE',
+                              });
+                              await loadChat();
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to remove member');
+                            }
                           }}
                           className="text-red-600 font-semibold"
                         >
@@ -950,14 +1001,18 @@ export function ChatWorkspace({
                         key={u.id}
                         type="button"
                         onClick={async () => {
-                          const res = await webApi<{ group: Conversation }>(
-                            `/groups/${conversation.id}/members`,
-                            {
-                              method: 'POST',
-                              body: JSON.stringify({ userId: u.id }),
-                            },
-                          );
-                          setConversation(res.group);
+                          try {
+                            const res = await webApi<{ group: Conversation }>(
+                              `/groups/${conversation.id}/members`,
+                              {
+                                method: 'POST',
+                                body: JSON.stringify({ userId: u.id }),
+                              },
+                            );
+                            setConversation(res.group);
+                          } catch (err) {
+                            setErrorMsg(err instanceof Error ? err.message : 'Unable to add member');
+                          }
                         }}
                         className="w-full flex items-center justify-between px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-sm"
                       >
@@ -972,12 +1027,16 @@ export function ChatWorkspace({
             <button
               type="button"
               onClick={async () => {
-                await webApi(`/groups/${conversation.id}/members/${user!.id}`, {
-                  method: 'DELETE',
-                });
-                setShowGroupDrawer(false);
-                setSelectedConversationId(null);
-                await refreshConversations();
+                try {
+                  await webApi(`/groups/${conversation.id}/members/${user!.id}`, {
+                    method: 'DELETE',
+                  });
+                  setShowGroupDrawer(false);
+                  setSelectedConversationId(null);
+                  await refreshConversations();
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Unable to leave group');
+                }
               }}
               className="w-full py-2.5 rounded-xl border border-red-600 text-red-600 font-semibold text-sm"
             >

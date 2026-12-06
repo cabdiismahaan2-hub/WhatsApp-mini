@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { StatusView, UserStatus } from '../../../../packages/shared/src/types';
 import { useApp } from '../../src/context/AppContext';
-import { API_BASE_URL, apiRequest, getStoredToken } from '../../src/lib/api';
+import { API_BASE_URL, apiRequest } from '../../src/lib/api';
+import { uploadMobileFile } from '../../src/lib/mediaUpload';
 
 export default function StatusScreen() {
   const { user, t, isDark } = useApp();
@@ -11,10 +12,15 @@ export default function StatusScreen() {
   const [textContent, setTextContent] = useState('');
   const [activeStatus, setActiveStatus] = useState<UserStatus | null>(null);
   const [viewers, setViewers] = useState<StatusView[]>([]);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const loadStatuses = useCallback(async () => {
-    const res = await apiRequest<{ statuses: UserStatus[] }>('/statuses');
-    setStatuses(res.statuses);
+    try {
+      const res = await apiRequest<{ statuses: UserStatus[] }>('/statuses');
+      setStatuses(res.statuses);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load statuses');
+    }
   }, []);
 
   useEffect(() => {
@@ -23,68 +29,78 @@ export default function StatusScreen() {
 
   const postTextStatus = async () => {
     if (!textContent.trim()) return;
-    await apiRequest('/statuses', {
-      method: 'POST',
-      body: JSON.stringify({
-        mediaType: 'text',
-        textContent: textContent.trim(),
-        backgroundColor: '#0B6E4F',
-      }),
-    });
-    setTextContent('');
-    await loadStatuses();
+    setErrorMsg('');
+    try {
+      await apiRequest('/statuses', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: 'text',
+          textContent: textContent.trim(),
+          backgroundColor: '#0B6E4F',
+        }),
+      });
+      setTextContent('');
+      await loadStatuses();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to post status');
+    }
   };
 
   const postMediaStatus = async () => {
-    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'] });
-    if (picked.canceled || !picked.assets[0]) return;
-    const asset = picked.assets[0];
-    const fileName = asset.fileName || `status_${Date.now()}.jpg`;
-    const mimeType = asset.mimeType || 'image/jpeg';
+    setErrorMsg('');
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'] });
+      if (picked.canceled || !picked.assets[0]) return;
+      const asset = picked.assets[0];
+      const fileName = asset.fileName || `status_${Date.now()}.jpg`;
+      const mimeType = asset.mimeType || 'image/jpeg';
 
-    const auth = await apiRequest<{ storagePath: string; signedUploadUrl: string }>('/media/authorize-upload', {
-      method: 'POST',
-      body: JSON.stringify({
-        bucket: 'status-media',
+      const uploaded = await uploadMobileFile({
+        uri: asset.uri,
         fileName,
         mimeType,
         fileSize: asset.fileSize || 102400,
-      }),
-    });
+        bucket: 'status-media',
+      });
 
-    const form = new FormData();
-    form.append('file', { uri: asset.uri, name: fileName, type: mimeType } as unknown as Blob);
-    const token = await getStoredToken();
-    const targetUrl = auth.signedUploadUrl.startsWith('http')
-      ? auth.signedUploadUrl
-      : `${API_BASE_URL}${auth.signedUploadUrl}`;
-
-    await fetch(targetUrl, {
-      method: auth.signedUploadUrl.startsWith('http') ? 'PUT' : 'POST',
-      headers: auth.signedUploadUrl.startsWith('http') ? {} : { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-
-    await apiRequest('/statuses', {
-      method: 'POST',
-      body: JSON.stringify({
-        mediaType: asset.type === 'video' ? 'video' : 'image',
-        mediaPath: auth.storagePath,
-      }),
-    });
-    await loadStatuses();
+      await apiRequest('/statuses', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: asset.type === 'video' ? 'video' : 'image',
+          mediaPath: uploaded.storagePath,
+        }),
+      });
+      await loadStatuses();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload status media');
+    }
   };
 
   const openStatus = async (item: UserStatus) => {
     setActiveStatus(item);
-    const res = await apiRequest<{ views: StatusView[] }>(`/statuses/${item.id}/view`, {
-      method: 'POST',
-    });
-    setViewers(res.views);
+    try {
+      const res = await apiRequest<{ views: StatusView[] }>(`/statuses/${item.id}/view`, {
+        method: 'POST',
+      });
+      setViewers(res.views);
+    } catch {
+      setViewers([]);
+    }
+  };
+
+  const deleteOwnStatus = async (statusId: string) => {
+    try {
+      await apiRequest(`/statuses/${statusId}`, { method: 'DELETE' });
+      setActiveStatus(null);
+      await loadStatuses();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete status');
+    }
   };
 
   return (
     <View style={[styles.container, isDark && styles.darkBg]}>
+      {errorMsg ? <Text style={{ color: '#DC2626', fontSize: 12 }}>{errorMsg}</Text> : null}
       <View style={styles.composer}>
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
@@ -105,12 +121,24 @@ export default function StatusScreen() {
         <View style={styles.viewerCard}>
           <Text style={styles.viewerAuthor}>{activeStatus.author?.fullName}</Text>
           {activeStatus.signedMediaUrl ? (
-            <Image source={{ uri: activeStatus.signedMediaUrl }} style={styles.statusImg} />
+            <Image
+              source={{
+                uri: activeStatus.signedMediaUrl.startsWith('http')
+                  ? activeStatus.signedMediaUrl
+                  : `${API_BASE_URL}${activeStatus.signedMediaUrl}`,
+              }}
+              style={styles.statusImg}
+            />
           ) : (
             <Text style={styles.statusText}>{activeStatus.textContent}</Text>
           )}
           {activeStatus.userId === user?.id ? (
-            <Text style={styles.viewCount}>{t.viewers}: {viewers.length}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={styles.viewCount}>{t.viewers}: {viewers.length}</Text>
+              <Pressable onPress={() => void deleteOwnStatus(activeStatus.id)}>
+                <Text style={{ color: '#FCA5A5', fontWeight: '700' }}>{t.delete}</Text>
+              </Pressable>
+            </View>
           ) : null}
           <Pressable onPress={() => setActiveStatus(null)}>
             <Text style={styles.closeViewer}>{t.cancel}</Text>

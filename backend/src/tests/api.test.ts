@@ -382,4 +382,201 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     });
     assert.equal(blockedMsg.status, 403);
   });
+
+  it('enforces security hardening across media MIME/paths, replies, peer privacy, blocked group adds, call FSM, and Socket.IO signaling', async () => {
+    // 1. Cross-conversation replyToMessageId injection rejected (firstMessageId is in directConvId, not groupConvId)
+    const crossReply = await api('/messages', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: groupConvId,
+        type: 'text',
+        content: 'Cross reply leak',
+        replyToMessageId: firstMessageId,
+      }),
+    });
+    assert.equal(crossReply.status, 400);
+
+    // 2. Cross-conversation attachments[].storagePath injection rejected
+    const crossAttach = await api('/messages', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: groupConvId,
+        type: 'file',
+        content: 'hijack.txt',
+        attachments: [
+          {
+            bucket: 'chat-media',
+            storagePath: `${directConvId}/secret.txt`,
+            fileName: 'secret.txt',
+            mimeType: 'text/plain',
+            fileSize: 12,
+          },
+        ],
+      }),
+    });
+    assert.equal(crossAttach.status, 403);
+
+    // 3. Dangerous MIME types rejected and local document responses enforce nosniff + attachment disposition
+    const svgReject = await api('/media/authorize-upload', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: groupConvId,
+        bucket: 'chat-media',
+        fileName: 'xss.svg',
+        mimeType: 'image/svg+xml',
+        fileSize: 256,
+      }),
+    });
+    assert.equal(svgReject.status, 400);
+
+    const authDoc = await api<{ signedUploadUrl: string }>('/media/authorize-upload', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: groupConvId,
+        bucket: 'chat-media',
+        fileName: 'notes.txt',
+        mimeType: 'text/plain',
+        fileSize: 11,
+      }),
+    });
+    assert.equal(authDoc.status, 201);
+    const docForm = new FormData();
+    docForm.append('file', new Blob(['Safe notes.'], { type: 'text/plain' }), 'notes.txt');
+    const docUpload = await api<{ signedReadUrl: string }>(authDoc.data.signedUploadUrl.replace(/^\/api/, ''), {
+      method: 'POST',
+      token: userAToken,
+      body: docForm,
+    });
+    assert.equal(docUpload.status, 201);
+    const docResp = await fetch(`${baseUrl}${docUpload.data.signedReadUrl}`);
+    assert.equal(docResp.status, 200);
+    assert.equal(docResp.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(docResp.headers.get('content-disposition') || '', /^attachment;/);
+
+    // 4. Peer profile strips email & honors lastSeenVisibility: 'nobody'
+    const privUpdate = await api('/users/me', {
+      method: 'PATCH',
+      token: userCToken,
+      body: JSON.stringify({ privacy: { lastSeenVisibility: 'nobody' } }),
+    });
+    assert.equal(privUpdate.status, 200);
+
+    const peerProfile = await api<{ user: { email: string; isOnline: boolean; lastSeenAt: string } }>(
+      `/users/${userCId}`,
+      { token: userAToken },
+    );
+    assert.equal(peerProfile.status, 200);
+    assert.equal(peerProfile.data.user.email, '');
+    assert.equal(peerProfile.data.user.isOnline, false);
+    assert.equal(peerProfile.data.user.lastSeenAt, '');
+
+    // 5. Blocked user cannot be added to a group (User B blocked User A in previous test)
+    const blockedGroupCreate = await api('/groups', {
+      method: 'POST',
+      token: userBToken,
+      body: JSON.stringify({
+        title: 'Blocked Check Group',
+        description: 'Should reject blocked invitee',
+        memberIds: [userAId],
+      }),
+    });
+    assert.equal(blockedGroupCreate.status, 403);
+
+    // 6. Strict Call FSM & Socket.IO call signaling authorization
+    const callAC = await api<{ call: { id: string; status: string } }>('/calls', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({ calleeId: userCId, type: 'voice' }),
+    });
+    assert.equal(callAC.status, 201);
+    const callId = callAC.data.call.id;
+
+    // Caller A cannot accept own call
+    const callerAccept = await api(`/calls/${callId}`, {
+      method: 'PATCH',
+      token: userAToken,
+      body: JSON.stringify({ status: 'accepted' }),
+    });
+    assert.equal(callerAccept.status, 403);
+
+    // Outsider B cannot accept or hijack signaling
+    const outsiderAccept = await api(`/calls/${callId}`, {
+      method: 'PATCH',
+      token: userBToken,
+      body: JSON.stringify({ status: 'accepted' }),
+    });
+    assert.equal(outsiderAccept.status, 403);
+
+    const socketB = ioClient(baseUrl, { auth: { token: userBToken }, transports: ['websocket'] });
+    const socketC = ioClient(baseUrl, { auth: { token: userCToken }, transports: ['websocket'] });
+
+    try {
+      await Promise.all([
+        new Promise<void>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('socketB connect timeout')), 5000);
+          socketB.on('connect', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        }),
+        new Promise<void>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('socketC connect timeout')), 5000);
+          socketC.on('connect', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        }),
+      ]);
+
+      let victimReceivedSpoofedOffer = false;
+      socketC.on('call:offer', () => {
+        victimReceivedSpoofedOffer = true;
+      });
+
+      const attackerErrorPromise = new Promise<{ callId?: string; error?: string; message?: string }>(
+        (resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('Expected call:error for spoofed offer')), 5000);
+          socketB.on('call:error', (payload: { callId?: string; error?: string; message?: string }) => {
+            clearTimeout(t);
+            resolve(payload);
+          });
+        },
+      );
+
+      socketB.emit('call:offer', {
+        callId,
+        toUserId: userCId,
+        sdp: { type: 'offer', sdp: 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n' },
+      });
+
+      const errPayload = await attackerErrorPromise;
+      assert.equal(errPayload.callId, callId);
+      assert.ok(errPayload.message || errPayload.error);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(victimReceivedSpoofedOffer, false);
+    } finally {
+      socketB.disconnect();
+      socketC.disconnect();
+    }
+
+    // Callee C rejects call -> terminal state cannot transition back to accepted
+    const rejectCall = await api<{ call: { status: string } }>(`/calls/${callId}`, {
+      method: 'PATCH',
+      token: userCToken,
+      body: JSON.stringify({ status: 'rejected' }),
+    });
+    assert.equal(rejectCall.status, 200);
+    assert.equal(rejectCall.data.call.status, 'rejected');
+
+    const postTerminalAccept = await api(`/calls/${callId}`, {
+      method: 'PATCH',
+      token: userCToken,
+      body: JSON.stringify({ status: 'accepted' }),
+    });
+    assert.equal(postTerminalAccept.status, 400);
+  });
 });

@@ -1,18 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
-import type { UserProfile } from '../../../packages/shared/src/types';
-import { useApp } from '../src/context/AppContext';
-import { apiRequest } from '../src/lib/api';
+import type { UserProfile } from '../../../../packages/shared/src/types';
+import { useApp } from '../../src/context/AppContext';
+import { apiRequest } from '../../src/lib/api';
 
 export default function NotificationSettingsScreen() {
   const { user, t, isDark, refreshProfile } = useApp();
+  const [errorMsg, setErrorMsg] = useState('');
 
   const togglePref = async (key: keyof UserProfile['notificationPrefs'], val: boolean) => {
-    await apiRequest('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ notificationPrefs: { [key]: val } }),
-    });
-    await refreshProfile();
+    setErrorMsg('');
+    try {
+      await apiRequest('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ notificationPrefs: { [key]: val } }),
+      });
+      await refreshProfile();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save preference');
+    }
   };
 
   const rows: Array<{ key: keyof UserProfile['notificationPrefs']; label: string }> = [
@@ -25,6 +31,7 @@ export default function NotificationSettingsScreen() {
 
   return (
     <View style={[styles.container, isDark && styles.darkBg]}>
+      {errorMsg ? <Text style={{ color: '#DC2626', fontSize: 13, marginBottom: 8 }}>{errorMsg}</Text> : null}
       {rows.map((row) => (
         <View key={row.key} style={styles.row}>
           <Text style={[styles.label, isDark && styles.textLight]}>{row.label}</Text>

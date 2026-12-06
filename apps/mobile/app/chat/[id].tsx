@@ -3,12 +3,14 @@ import { Audio } from 'expo-av';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -18,79 +20,152 @@ import {
 } from 'react-native';
 import type { Conversation, Message } from '../../../../packages/shared/src/types';
 import { useApp } from '../../src/context/AppContext';
-import { API_BASE_URL, apiRequest, getStoredToken } from '../../src/lib/api';
+import { API_BASE_URL, apiRequest } from '../../src/lib/api';
+import { downloadMobileFile, uploadMobileFile } from '../../src/lib/mediaUpload';
 import { getMobileSocket } from '../../src/lib/socket';
 
 export default function IndividualChatScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const navigation = useNavigation();
   const router = useRouter();
-  const { user, t, isDark, refreshConversations } = useApp();
+  const { user, t, isDark, conversations, refreshConversations, startOutgoingCall } = useApp();
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [typingUser, setTypingUser] = useState<string | null>(null);
   const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [playingAttachmentId, setPlayingAttachmentId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const soundRef = useRef<Audio.Sound | null>(null);
+
+  const startCall = useCallback(
+    async (calleeId: string, type: 'voice' | 'video') => {
+      setErrorMsg('');
+      try {
+        await startOutgoingCall({ calleeId, conversationId: id, type });
+        router.push('/(tabs)/calls');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to start call');
+      }
+    },
+    [id, router, startOutgoingCall],
+  );
+
+  const toggleMuteConversation = useCallback(
+    async (conv: Conversation) => {
+      const myMember = conv.members?.find((m) => m.userId === user?.id);
+      try {
+        await apiRequest(`/conversations/${conv.id}/flags`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isMuted: !myMember?.isMuted }),
+        });
+        await refreshConversations();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to update mute setting');
+      }
+    },
+    [refreshConversations, user?.id],
+  );
+
+  const openChatActions = useCallback(
+    (conv: Conversation) => {
+      const peer = conv.members?.find((m) => m.userId !== user?.id);
+      const myMember = conv.members?.find((m) => m.userId === user?.id);
+      const buttons: Array<{ text: string; style?: 'destructive' | 'cancel'; onPress?: () => void }> = [
+        {
+          text: myMember?.isMuted ? t.unmute : t.mute,
+          onPress: () => void toggleMuteConversation(conv),
+        },
+      ];
+      if (conv.type === 'direct' && peer) {
+        buttons.push({
+          text: t.block,
+          style: 'destructive',
+          onPress: () => {
+            apiRequest(`/users/${peer.userId}/block`, { method: 'POST' })
+              .then(() => {
+                setErrorMsg('');
+                router.replace('/(tabs)/chats');
+              })
+              .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Block failed'));
+          },
+        });
+        buttons.push({
+          text: t.reportAbuse,
+          onPress: () => {
+            apiRequest('/users/report', {
+              method: 'POST',
+              body: JSON.stringify({ reportedUserId: peer.userId, reason: 'Inappropriate behavior' }),
+            })
+              .then(() => Alert.alert(t.reportAbuse, '✓'))
+              .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Report failed'));
+          },
+        });
+      }
+      buttons.push({ text: t.cancel, style: 'cancel' });
+      Alert.alert(conv.type === 'group' ? conv.title || 'Koox' : peer?.profile?.fullName || t.chats, undefined, buttons);
+    },
+    [router, t, toggleMuteConversation, user?.id],
+  );
 
   const loadChat = useCallback(async () => {
     if (!id) return;
-    const [convRes, msgRes] = await Promise.all([
-      apiRequest<{ conversation: Conversation }>(`/conversations/${id}`),
-      apiRequest<{ messages: Message[] }>(`/conversations/${id}/messages`),
-    ]);
-    setConversation(convRes.conversation);
-    setMessages(msgRes.messages);
+    try {
+      const [convRes, msgRes] = await Promise.all([
+        apiRequest<{ conversation: Conversation }>(`/conversations/${id}`),
+        apiRequest<{ messages: Message[] }>(`/conversations/${id}/messages`),
+      ]);
+      setConversation(convRes.conversation);
+      setMessages(msgRes.messages);
 
-    const peer = convRes.conversation.members?.find((m) => m.userId !== user?.id);
-    const title =
-      convRes.conversation.type === 'group'
-        ? convRes.conversation.title || 'Koox'
-        : peer?.profile?.fullName || 'Sheeko';
+      const peer = convRes.conversation.members?.find((m) => m.userId !== user?.id);
+      const title =
+        convRes.conversation.type === 'group'
+          ? convRes.conversation.title || 'Koox'
+          : peer?.profile?.fullName || 'Sheeko';
 
-    navigation.setOptions({
-      title,
-      headerRight: () => (
-        <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
-          {convRes.conversation.type === 'direct' && peer ? (
-            <>
-              <Pressable onPress={() => void startCall(peer.userId, 'voice')}>
-                <Ionicons name="call" size={20} color="#FFFFFF" />
+      navigation.setOptions({
+        title,
+        headerRight: () => (
+          <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+            {convRes.conversation.type === 'direct' && peer ? (
+              <>
+                <Pressable onPress={() => void startCall(peer.userId, 'voice')}>
+                  <Ionicons name="call" size={20} color="#FFFFFF" />
+                </Pressable>
+                <Pressable onPress={() => void startCall(peer.userId, 'video')}>
+                  <Ionicons name="videocam" size={22} color="#FFFFFF" />
+                </Pressable>
+              </>
+            ) : (
+              <Pressable onPress={() => router.push(`/group/${id}`)}>
+                <Ionicons name="information-circle" size={22} color="#FFFFFF" />
               </Pressable>
-              <Pressable onPress={() => void startCall(peer.userId, 'video')}>
-                <Ionicons name="videocam" size={22} color="#FFFFFF" />
-              </Pressable>
-            </>
-          ) : (
-            <Pressable onPress={() => router.push(`/group/${id}`)}>
-              <Ionicons name="information-circle" size={22} color="#FFFFFF" />
+            )}
+            <Pressable onPress={() => openChatActions(convRes.conversation)}>
+              <Ionicons name="ellipsis-vertical" size={20} color="#FFFFFF" />
             </Pressable>
-          )}
-        </View>
-      ),
-    });
+          </View>
+        ),
+      });
 
-    // Mark incoming messages as read
-    for (const m of msgRes.messages) {
-      if (m.senderId !== user?.id && !m.isDeleted) {
-        apiRequest(`/messages/${m.id}/receipts`, {
-          method: 'POST',
-          body: JSON.stringify({ status: 'read' }),
-        }).catch(() => undefined);
+      for (const m of msgRes.messages) {
+        if (m.senderId !== user?.id && !m.isDeleted) {
+          apiRequest(`/messages/${m.id}/receipts`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'read' }),
+          }).catch(() => undefined);
+        }
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load conversation');
     }
-  }, [id, navigation, router, user?.id]);
-
-  const startCall = async (calleeId: string, type: 'voice' | 'video') => {
-    await apiRequest('/calls', {
-      method: 'POST',
-      body: JSON.stringify({ calleeId, conversationId: id, type }),
-    });
-    router.push('/(tabs)/calls');
-  };
+  }, [id, navigation, openChatActions, router, startCall, user?.id]);
 
   useEffect(() => {
     void loadChat();
@@ -130,37 +205,45 @@ export default function IndividualChatScreen() {
       socket.off('message:new', onNew);
       socket.off('message:updated', onUpdated);
       socket.off('typing:update', onTyping);
+      soundRef.current?.unloadAsync().catch(() => undefined);
     };
   }, [id, loadChat, user?.id]);
 
   const handleSend = async () => {
     const trimmed = inputText.trim();
     if (!trimmed || !id) return;
+    setErrorMsg('');
     const socket = getMobileSocket();
     socket?.emit('typing:stop', { conversationId: id });
 
-    if (editingMsg) {
-      await apiRequest(`/messages/${editingMsg.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ content: trimmed }),
-      });
-      setEditingMsg(null);
-      setInputText('');
-      return;
-    }
+    try {
+      if (editingMsg) {
+        const res = await apiRequest<{ message: Message }>(`/messages/${editingMsg.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ content: trimmed }),
+        });
+        setMessages((prev) => prev.map((m) => (m.id === res.message.id ? res.message : m)));
+        setEditingMsg(null);
+        setInputText('');
+        return;
+      }
 
-    await apiRequest('/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        conversationId: id,
-        type: 'text',
-        content: trimmed,
-        replyToMessageId: replyTo?.id ?? null,
-      }),
-    });
-    setInputText('');
-    setReplyTo(null);
-    await refreshConversations();
+      const res = await apiRequest<{ message: Message }>('/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversationId: id,
+          type: 'text',
+          content: trimmed,
+          replyToMessageId: replyTo?.id ?? null,
+        }),
+      });
+      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
+      setInputText('');
+      setReplyTo(null);
+      await refreshConversations();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to send message');
+    }
   };
 
   const uploadUri = async (params: {
@@ -172,38 +255,19 @@ export default function IndividualChatScreen() {
     msgType: 'image' | 'video' | 'voice' | 'file';
   }) => {
     if (!id) return;
+    setErrorMsg('');
     setUploading(true);
     try {
-      const auth = await apiRequest<{ storagePath: string; signedUploadUrl: string }>('/media/authorize-upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          conversationId: id,
-          bucket: params.bucket,
-          fileName: params.fileName,
-          mimeType: params.mimeType,
-          fileSize: params.fileSize,
-        }),
-      });
-
-      const form = new FormData();
-      form.append('file', {
+      const uploaded = await uploadMobileFile({
         uri: params.uri,
-        name: params.fileName,
-        type: params.mimeType,
-      } as unknown as Blob);
-
-      const token = await getStoredToken();
-      const targetUrl = auth.signedUploadUrl.startsWith('http')
-        ? auth.signedUploadUrl
-        : `${API_BASE_URL}${auth.signedUploadUrl}`;
-
-      await fetch(targetUrl, {
-        method: auth.signedUploadUrl.startsWith('http') ? 'PUT' : 'POST',
-        headers: auth.signedUploadUrl.startsWith('http') ? {} : { Authorization: `Bearer ${token}` },
-        body: form,
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        fileSize: params.fileSize,
+        bucket: params.bucket,
+        conversationId: id,
       });
 
-      await apiRequest('/messages', {
+      const res = await apiRequest<{ message: Message }>('/messages', {
         method: 'POST',
         body: JSON.stringify({
           conversationId: id,
@@ -212,7 +276,7 @@ export default function IndividualChatScreen() {
           attachments: [
             {
               bucket: params.bucket,
-              storagePath: auth.storagePath,
+              storagePath: uploaded.storagePath,
               fileName: params.fileName,
               mimeType: params.mimeType,
               fileSize: params.fileSize,
@@ -220,6 +284,10 @@ export default function IndividualChatScreen() {
           ],
         }),
       });
+      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
+      await refreshConversations();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Media upload failed');
     } finally {
       setUploading(false);
     }
@@ -280,15 +348,80 @@ export default function IndividualChatScreen() {
     setRecording(created);
   };
 
+  const togglePlayAudio = async (attachmentId: string, signedUrl: string) => {
+    try {
+      if (playingAttachmentId === attachmentId && soundRef.current) {
+        await soundRef.current.stopAsync();
+        await soundRef.current.unloadAsync();
+        soundRef.current = null;
+        setPlayingAttachmentId(null);
+        return;
+      }
+
+      if (soundRef.current) {
+        await soundRef.current.unloadAsync();
+        soundRef.current = null;
+      }
+
+      const resolvedUrl = signedUrl.startsWith('http') ? signedUrl : `${API_BASE_URL}${signedUrl}`;
+      const { sound } = await Audio.Sound.createAsync({ uri: resolvedUrl }, { shouldPlay: true });
+      soundRef.current = sound;
+      setPlayingAttachmentId(attachmentId);
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setPlayingAttachmentId(null);
+        }
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to play audio');
+    }
+  };
+
+  const handleDownloadAttachment = async (signedUrl: string, fileName: string) => {
+    try {
+      const savedUri = await downloadMobileFile(signedUrl, fileName);
+      Alert.alert(t.download, savedUri);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Download failed');
+    }
+  };
+
   const reactToMessage = async (msgId: string, emoji: string) => {
-    await apiRequest(`/messages/${msgId}/reactions`, {
-      method: 'POST',
-      body: JSON.stringify({ emoji }),
-    });
+    try {
+      await apiRequest(`/messages/${msgId}/reactions`, {
+        method: 'POST',
+        body: JSON.stringify({ emoji }),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Reaction failed');
+    }
   };
 
   const deleteMessage = async (msgId: string) => {
-    await apiRequest(`/messages/${msgId}`, { method: 'DELETE' });
+    try {
+      await apiRequest(`/messages/${msgId}`, { method: 'DELETE' });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Delete failed');
+    }
+  };
+
+  const forwardMessageTo = async (targetConvId: string) => {
+    if (!forwardingMsg) return;
+    try {
+      await apiRequest('/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversationId: targetConvId,
+          type: 'text',
+          content: forwardingMsg.content || `[${forwardingMsg.type}]`,
+          forwardedFromMessageId: forwardingMsg.id,
+        }),
+      });
+      setForwardingMsg(null);
+      await refreshConversations();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Forward failed');
+    }
   };
 
   return (
@@ -297,6 +430,7 @@ export default function IndividualChatScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={88}
     >
+      {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
       {typingUser ? <Text style={styles.typingBanner}>{typingUser} {t.typing}</Text> : null}
 
       <FlatList
@@ -332,13 +466,44 @@ export default function IndividualChatScreen() {
                   </Text>
                 </View>
               ) : null}
-              {item.attachments?.map((att) =>
-                att.mimeType.startsWith('image/') && att.signedUrl ? (
-                  <Image key={att.id} source={{ uri: att.signedUrl }} style={styles.mediaImg} />
-                ) : (
-                  <Text key={att.id} style={styles.fileChip}>{att.fileName}</Text>
-                ),
-              )}
+              {item.attachments?.map((att) => {
+                const resolvedUrl = att.signedUrl
+                  ? att.signedUrl.startsWith('http')
+                    ? att.signedUrl
+                    : `${API_BASE_URL}${att.signedUrl}`
+                  : null;
+                if (att.mimeType.startsWith('image/') && resolvedUrl) {
+                  return (
+                    <View key={att.id} style={{ gap: 4 }}>
+                      <Image source={{ uri: resolvedUrl }} style={styles.mediaImg} />
+                      <Pressable onPress={() => void handleDownloadAttachment(resolvedUrl, att.fileName)}>
+                        <Text style={styles.actionLink}>{t.download}</Text>
+                      </Pressable>
+                    </View>
+                  );
+                }
+                if (att.mimeType.startsWith('audio/') && resolvedUrl) {
+                  const isPlaying = playingAttachmentId === att.id;
+                  return (
+                    <Pressable
+                      key={att.id}
+                      style={styles.audioChip}
+                      onPress={() => void togglePlayAudio(att.id, resolvedUrl)}
+                    >
+                      <Ionicons name={isPlaying ? 'stop-circle' : 'play-circle'} size={22} color="#0B6E4F" />
+                      <Text style={styles.fileChip}>{att.fileName}</Text>
+                    </Pressable>
+                  );
+                }
+                return (
+                  <Pressable
+                    key={att.id}
+                    onPress={() => resolvedUrl && void handleDownloadAttachment(resolvedUrl, att.fileName)}
+                  >
+                    <Text style={styles.fileChip}>{att.fileName} ({t.download})</Text>
+                  </Pressable>
+                );
+              })}
               <Text style={[styles.msgText, isDark && !isMine && styles.textLight]}>
                 {item.isDeleted ? t.deletedMessage : item.content}
               </Text>
@@ -362,6 +527,11 @@ export default function IndividualChatScreen() {
                 <Pressable onPress={() => setReplyTo(item)}>
                   <Text style={styles.actionLink}>{t.reply}</Text>
                 </Pressable>
+                {!item.isDeleted ? (
+                  <Pressable onPress={() => setForwardingMsg(item)}>
+                    <Text style={styles.actionLink}>{t.forward}</Text>
+                  </Pressable>
+                ) : null}
                 {isMine && !item.isDeleted ? (
                   <Pressable onPress={() => void deleteMessage(item.id)}>
                     <Text style={styles.deleteLink}>{t.delete}</Text>
@@ -422,6 +592,26 @@ export default function IndividualChatScreen() {
           </Pressable>
         )}
       </View>
+
+      <Modal visible={Boolean(forwardingMsg)} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t.forward}</Text>
+            {conversations.map((conv) => {
+              const peer = conv.members?.find((m) => m.userId !== user?.id);
+              const label = conv.type === 'group' ? conv.title || 'Koox' : peer?.profile?.fullName || 'Chat';
+              return (
+                <Pressable key={conv.id} style={styles.modalItem} onPress={() => void forwardMessageTo(conv.id)}>
+                  <Text style={styles.modalItemText}>{label}</Text>
+                </Pressable>
+              );
+            })}
+            <Pressable style={styles.modalCancel} onPress={() => setForwardingMsg(null)}>
+              <Text style={styles.deleteLink}>{t.cancel}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -429,6 +619,7 @@ export default function IndividualChatScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#ECE5DD' },
   darkBg: { backgroundColor: '#0B141A' },
+  errorBanner: { backgroundColor: '#FEF2F2', color: '#DC2626', paddingHorizontal: 14, paddingVertical: 8, fontSize: 12 },
   typingBanner: { paddingHorizontal: 14, paddingVertical: 6, color: '#0B6E4F', fontSize: 12, fontWeight: '600' },
   list: { padding: 12, gap: 8 },
   empty: { textAlign: 'center', marginTop: 40, color: '#64748B' },
@@ -440,6 +631,7 @@ const styles = StyleSheet.create({
   replyBox: { padding: 6, backgroundColor: 'rgba(11,110,79,0.08)', borderRadius: 6 },
   replyLabel: { fontSize: 12, color: '#475569' },
   mediaImg: { width: 200, height: 150, borderRadius: 8 },
+  audioChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
   fileChip: { fontSize: 13, color: '#0B6E4F', fontWeight: '600' },
   msgText: { fontSize: 15, color: '#0F172A' },
   textLight: { color: '#F8FAFC' },
@@ -490,4 +682,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   recordingBtn: { backgroundColor: '#DC2626' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 },
+  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 14, padding: 16, gap: 10 },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
+  modalItem: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
+  modalItemText: { fontSize: 15, color: '#0F172A' },
+  modalCancel: { alignSelf: 'flex-end', paddingTop: 6 },
 });

@@ -6,6 +6,7 @@
    - `supabase/migrations/001_initial_schema.sql`
    - `supabase/migrations/002_rls_policies.sql`
    - `supabase/migrations/003_storage_buckets.sql`
+   - `supabase/migrations/004_security_hardening_and_realtime.sql`
 3. In **Authentication -> Providers -> Email**, enable Email/Password sign-in and Email Confirmation.
 4. Copy `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` from **Project Settings -> API**.
 

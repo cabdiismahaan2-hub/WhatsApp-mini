@@ -26,7 +26,7 @@ export class UsersController {
         res.status(403).json({ error: 'Profile unavailable' });
         return;
       }
-      const user = await this.store.getUserById(targetId);
+      const user = await this.store.getUserByIdForViewer(targetId, req.authUser!.id);
       if (!user) {
         res.status(404).json({ error: 'User not found' });
         return;

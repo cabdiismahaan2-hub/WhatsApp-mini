@@ -287,6 +287,12 @@ export class DataStore {
     return found ? stripPassword(found) : null;
   }
 
+  async getUserByIdForViewer(targetId: string, viewerId: string): Promise<UserProfile | null> {
+    const profile = await this.getUserById(targetId);
+    if (!profile) return null;
+    return this.sanitizePeerProfile(profile, viewerId);
+  }
+
   async setOnlineStatus(userId: string, isOnline: boolean): Promise<void> {
     const now = new Date().toISOString();
     if (this.config.useSupabase) {
@@ -428,7 +434,7 @@ export class DataStore {
       for (const row of data || []) {
         const profile = mapSupabaseProfile(row);
         if (!(await this.isBlockedBetween(requesterId, profile.id))) {
-          results.push(this.applyPrivacyMask(profile));
+          results.push(this.sanitizePeerProfile(profile, requesterId));
         }
       }
       return results;
@@ -444,19 +450,38 @@ export class DataStore {
         user.fullName.toLowerCase().includes(q) ||
         user.phoneNumber.toLowerCase().includes(q)
       ) {
-        matches.push(this.applyPrivacyMask(stripPassword(user)));
+        matches.push(this.sanitizePeerProfile(stripPassword(user), requesterId));
       }
     }
     return matches.slice(0, 50);
   }
 
-  private applyPrivacyMask(profile: UserProfile): UserProfile {
-    const masked = { ...profile };
-    if (masked.privacy.lastSeenVisibility === 'nobody') {
+  private sanitizePeerProfile(profile: UserProfile, viewerId: string): UserProfile {
+    if (profile.id === viewerId) {
+      return profile;
+    }
+    const masked: UserProfile = {
+      ...profile,
+      email: '',
+      privacy: {
+        lastSeenVisibility: 'everyone',
+        profilePhotoVisibility: 'everyone',
+        statusVisibility: 'contacts',
+        readReceiptsEnabled: true,
+      },
+      notificationPrefs: {
+        newMessages: true,
+        groupMessages: true,
+        incomingCalls: true,
+        statusUpdates: true,
+        soundEnabled: true,
+      },
+    };
+    if (profile.privacy.lastSeenVisibility === 'nobody') {
       masked.isOnline = false;
       masked.lastSeenAt = '';
     }
-    if (masked.privacy.profilePhotoVisibility === 'nobody') {
+    if (profile.privacy.profilePhotoVisibility === 'nobody') {
       masked.avatarUrl = null;
     }
     return masked;
@@ -517,11 +542,17 @@ export class DataStore {
         .select('blocked_id, profiles:blocked_id(*)')
         .eq('blocker_id', blockerId);
       return (data || [])
-        .map((row) => (row.profiles ? mapSupabaseProfile(row.profiles as unknown as Record<string, unknown>) : null))
+        .map((row) =>
+          row.profiles
+            ? this.sanitizePeerProfile(mapSupabaseProfile(row.profiles as unknown as Record<string, unknown>), blockerId)
+            : null,
+        )
         .filter((p): p is UserProfile => Boolean(p));
     }
     const blockedIds = this.db.blocks.filter((b) => b.blockerId === blockerId).map((b) => b.blockedId);
-    return this.db.users.filter((u) => blockedIds.includes(u.id)).map(stripPassword);
+    return this.db.users
+      .filter((u) => blockedIds.includes(u.id))
+      .map((u) => this.sanitizePeerProfile(stripPassword(u), blockerId));
   }
 
   async submitAbuseReport(input: {
@@ -660,7 +691,7 @@ export class DataStore {
         mutedUntil: row.muted_until,
         joinedAt: row.joined_at,
         profile: row.profiles
-          ? this.applyPrivacyMask(mapSupabaseProfile(row.profiles as unknown as Record<string, unknown>))
+          ? this.sanitizePeerProfile(mapSupabaseProfile(row.profiles as unknown as Record<string, unknown>), userId)
           : undefined,
       }));
 
@@ -692,7 +723,7 @@ export class DataStore {
         const u = this.db.users.find((usr) => usr.id === m.userId);
         return {
           ...m,
-          profile: u ? (u.id === userId ? stripPassword(u) : this.applyPrivacyMask(stripPassword(u))) : undefined,
+          profile: u ? this.sanitizePeerProfile(stripPassword(u), userId) : undefined,
         };
       });
 
@@ -833,6 +864,11 @@ export class DataStore {
     onlyAdminsCanEditInfo?: boolean;
   }): Promise<Conversation> {
     const uniqueMembers = Array.from(new Set(input.memberIds.filter((id) => id !== input.creatorId)));
+    for (const uid of uniqueMembers) {
+      if (await this.isBlockedBetween(input.creatorId, uid)) {
+        throw new HttpError(403, 'Cannot add a blocked user to a group');
+      }
+    }
     const inviteCode = crypto.randomBytes(6).toString('hex');
     const now = new Date().toISOString();
 
@@ -960,6 +996,9 @@ export class DataStore {
     }
     const targetUser = await this.getUserById(targetUserId);
     if (!targetUser) throw new HttpError(404, 'Target user not found');
+    if (await this.isBlockedBetween(actorId, targetUserId)) {
+      throw new HttpError(403, 'Cannot add user due to block settings');
+    }
 
     if (await this.isMember(conversationId, targetUserId)) {
       return conv;
@@ -1138,7 +1177,7 @@ export class DataStore {
       const chronological = (rows || []).reverse();
       const hydrated: Message[] = [];
       for (const row of chronological) {
-        hydrated.push(await this.hydrateSupabaseMessage(row));
+        hydrated.push(await this.hydrateSupabaseMessage(row, userId));
       }
       return hydrated;
     }
@@ -1155,14 +1194,14 @@ export class DataStore {
     return hydrated;
   }
 
-  private async hydrateSupabaseMessage(row: Record<string, unknown>): Promise<Message> {
+  private async hydrateSupabaseMessage(row: Record<string, unknown>, viewerId: string): Promise<Message> {
     const supabaseAdmin = getSupabaseAdmin(this.config)!;
     const msgId = String(row.id);
     const [{ data: attachments }, { data: reactions }, { data: receipts }, sender] = await Promise.all([
       supabaseAdmin.from('attachments').select('*').eq('message_id', msgId),
       supabaseAdmin.from('message_reactions').select('*').eq('message_id', msgId),
       supabaseAdmin.from('message_receipts').select('*').eq('message_id', msgId),
-      this.getUserById(String(row.sender_id)),
+      this.getUserByIdForViewer(String(row.sender_id), viewerId),
     ]);
 
     const signedAttachments: Attachment[] = [];
@@ -1235,11 +1274,7 @@ export class DataStore {
     return {
       ...msg,
       content: msg.isDeleted ? '' : msg.content,
-      sender: sender
-        ? sender.id === viewerId
-          ? stripPassword(sender)
-          : this.applyPrivacyMask(stripPassword(sender))
-        : undefined,
+      sender: sender ? this.sanitizePeerProfile(stripPassword(sender), viewerId) : undefined,
       replyToMessage: replyTarget
         ? {
             ...replyTarget,
@@ -1291,6 +1326,60 @@ export class DataStore {
       throw new HttpError(400, 'Message must include text content or at least one attachment');
     }
 
+    if (input.attachments && input.attachments.length > 0) {
+      for (const att of input.attachments) {
+        if (att.bucket !== 'chat-media' && att.bucket !== 'voice-notes') {
+          throw new HttpError(400, 'Invalid attachment bucket');
+        }
+        if (
+          att.storagePath.includes('..') ||
+          att.storagePath.includes('\\') ||
+          !att.storagePath.startsWith(`${input.conversationId}/`)
+        ) {
+          throw new HttpError(403, 'Attachment path does not belong to this conversation');
+        }
+        this.validateMediaUploadRules(att.bucket, att.mimeType, att.fileSize);
+      }
+    }
+
+    if (input.replyToMessageId) {
+      if (this.config.useSupabase) {
+        const supabaseAdmin = getSupabaseAdmin(this.config)!;
+        const { data: replyRow } = await supabaseAdmin
+          .from('messages')
+          .select('id, conversation_id')
+          .eq('id', input.replyToMessageId)
+          .maybeSingle();
+        if (!replyRow || replyRow.conversation_id !== input.conversationId) {
+          throw new HttpError(400, 'Reply target must belong to the same conversation');
+        }
+      } else {
+        const replyMsg = this.db.messages.find((m) => m.id === input.replyToMessageId);
+        if (!replyMsg || replyMsg.conversationId !== input.conversationId) {
+          throw new HttpError(400, 'Reply target must belong to the same conversation');
+        }
+      }
+    }
+
+    if (input.forwardedFromMessageId) {
+      if (this.config.useSupabase) {
+        const supabaseAdmin = getSupabaseAdmin(this.config)!;
+        const { data: fwdRow } = await supabaseAdmin
+          .from('messages')
+          .select('id, conversation_id')
+          .eq('id', input.forwardedFromMessageId)
+          .maybeSingle();
+        if (!fwdRow || !(await this.isMember(fwdRow.conversation_id, input.senderId))) {
+          throw new HttpError(403, 'Cannot forward a message you do not have access to');
+        }
+      } else {
+        const fwdMsg = this.db.messages.find((m) => m.id === input.forwardedFromMessageId);
+        if (!fwdMsg || !(await this.isMember(fwdMsg.conversationId, input.senderId))) {
+          throw new HttpError(403, 'Cannot forward a message you do not have access to');
+        }
+      }
+    }
+
     const now = new Date().toISOString();
     const messageId = uuidv4();
 
@@ -1338,7 +1427,7 @@ export class DataStore {
           })),
         );
       }
-      return this.hydrateSupabaseMessage(msgRow);
+      return this.hydrateSupabaseMessage(msgRow, input.senderId);
     }
 
     const msg: Message = {
@@ -1413,7 +1502,7 @@ export class DataStore {
         .select('*')
         .single();
       if (error || !updated) throw new HttpError(400, error?.message || 'Unable to edit message');
-      return this.hydrateSupabaseMessage(updated);
+      return this.hydrateSupabaseMessage(updated, userId);
     }
 
     const msg = this.db.messages.find((m) => m.id === messageId);
@@ -1444,7 +1533,7 @@ export class DataStore {
         .select('*')
         .single();
       if (error || !updated) throw new HttpError(400, error?.message || 'Unable to delete message');
-      return this.hydrateSupabaseMessage(updated);
+      return this.hydrateSupabaseMessage(updated, userId);
     }
 
     const msg = this.db.messages.find((m) => m.id === messageId);
@@ -1483,7 +1572,7 @@ export class DataStore {
           .from('message_reactions')
           .insert({ message_id: messageId, user_id: userId, emoji });
       }
-      return this.hydrateSupabaseMessage(msg);
+      return this.hydrateSupabaseMessage(msg, userId);
     }
 
     const msg = this.db.messages.find((m) => m.id === messageId);
@@ -1532,7 +1621,7 @@ export class DataStore {
           { message_id: messageId, user_id: userId, status: effectiveStatus },
           { onConflict: 'message_id,user_id' },
         );
-      return this.hydrateSupabaseMessage(msg);
+      return this.hydrateSupabaseMessage(msg, userId);
     }
 
     const msg = this.db.messages.find((m) => m.id === messageId);
@@ -1578,7 +1667,7 @@ export class DataStore {
         .limit(40);
       const out: Message[] = [];
       for (const row of data || []) {
-        out.push(await this.hydrateSupabaseMessage(row));
+        out.push(await this.hydrateSupabaseMessage(row, userId));
       }
       return out;
     }
@@ -1610,6 +1699,77 @@ export class DataStore {
     return `/api/media/file?bucket=${encodeURIComponent(bucket)}&path=${encodeURIComponent(storagePath)}&expires=${expiresAt}&sig=${sig}`;
   }
 
+  validateMediaUploadRules(bucket: string, mimeType: string, fileSize: number): void {
+    const normalized = mimeType.toLowerCase().split(';')[0].trim();
+    const blockedTypes = new Set([
+      'text/html',
+      'application/xhtml+xml',
+      'image/svg+xml',
+      'application/javascript',
+      'text/javascript',
+      'application/x-msdownload',
+      'application/x-sh',
+    ]);
+    if (blockedTypes.has(normalized)) {
+      throw new HttpError(400, 'File MIME type is not permitted');
+    }
+
+    if (bucket === 'avatars' || bucket === 'group-avatars') {
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'].includes(normalized)) {
+        throw new HttpError(400, 'Avatar must be a JPEG, PNG, WebP, or GIF image');
+      }
+      if (fileSize > 5 * 1024 * 1024) {
+        throw new HttpError(400, 'Avatar exceeds 5 MB limit');
+      }
+      return;
+    }
+
+    if (bucket === 'voice-notes') {
+      if (!normalized.startsWith('audio/') && normalized !== 'video/webm') {
+        throw new HttpError(400, 'Voice notes must be audio files');
+      }
+      if (fileSize > 15 * 1024 * 1024) {
+        throw new HttpError(400, 'Voice note exceeds 15 MB limit');
+      }
+      return;
+    }
+
+    if (bucket === 'status-media') {
+      if (!normalized.startsWith('image/') && !normalized.startsWith('video/')) {
+        throw new HttpError(400, 'Status media must be an image or video');
+      }
+      if (fileSize > 30 * 1024 * 1024) {
+        throw new HttpError(400, 'Status media exceeds 30 MB limit');
+      }
+      return;
+    }
+
+    if (bucket === 'chat-media') {
+      const allowedChatPrefixes = ['image/', 'video/', 'audio/'];
+      const allowedChatExact = new Set([
+        'application/pdf',
+        'text/plain',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/zip',
+        'application/octet-stream',
+      ]);
+      const isAllowed =
+        allowedChatPrefixes.some((p) => normalized.startsWith(p)) || allowedChatExact.has(normalized);
+      if (!isAllowed) {
+        throw new HttpError(400, 'Unsupported chat attachment file type');
+      }
+      if (fileSize > 50 * 1024 * 1024) {
+        throw new HttpError(400, 'Attachment exceeds 50 MB limit');
+      }
+      return;
+    }
+
+    throw new HttpError(400, 'Unknown storage bucket');
+  }
+
   async authorizeMediaUpload(input: {
     userId: string;
     bucket: string;
@@ -1618,15 +1778,25 @@ export class DataStore {
     fileSize: number;
     conversationId?: string;
   }): Promise<{ storagePath: string; signedUploadUrl: string; signedReadUrl: string }> {
+    this.validateMediaUploadRules(input.bucket, input.mimeType, input.fileSize);
+
     if (input.bucket === 'chat-media' || input.bucket === 'voice-notes') {
       if (!input.conversationId || !(await this.isMember(input.conversationId, input.userId))) {
         throw new HttpError(403, 'Not authorized to upload media to this conversation');
+      }
+    } else if (input.bucket === 'group-avatars') {
+      if (!input.conversationId) {
+        throw new HttpError(400, 'conversationId is required for group avatars');
+      }
+      const membership = await this.getMembership(input.conversationId, input.userId);
+      if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+        throw new HttpError(403, 'Only group administrators can upload group avatars');
       }
     }
 
     const safeFileName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
     const prefix =
-      input.bucket === 'chat-media' || input.bucket === 'voice-notes'
+      input.bucket === 'chat-media' || input.bucket === 'voice-notes' || input.bucket === 'group-avatars'
         ? input.conversationId!
         : input.userId;
     const storagePath = `${prefix}/${Date.now()}_${uuidv4().slice(0, 8)}_${safeFileName}`;
@@ -1750,8 +1920,9 @@ export class DataStore {
       const results: UserStatus[] = [];
       for (const row of data || []) {
         if (row.user_id !== viewerId && (await this.isBlockedBetween(viewerId, row.user_id))) continue;
-        const author = await this.getUserById(row.user_id);
-        if (row.user_id !== viewerId && author?.privacy.statusVisibility === 'nobody') continue;
+        const rawAuthor = await this.getUserById(row.user_id);
+        if (row.user_id !== viewerId && rawAuthor?.privacy.statusVisibility === 'nobody') continue;
+        const author = rawAuthor ? this.sanitizePeerProfile(rawAuthor, viewerId) : null;
         let signedMediaUrl: string | null = null;
         if (row.media_path) {
           const { data: signed } = await supabaseAdmin.storage
@@ -1786,8 +1957,9 @@ export class DataStore {
     const visible: UserStatus[] = [];
     for (const s of this.db.statuses) {
       if (s.userId !== viewerId && (await this.isBlockedBetween(viewerId, s.userId))) continue;
-      const author = await this.getUserById(s.userId);
-      if (s.userId !== viewerId && author?.privacy.statusVisibility === 'nobody') continue;
+      const rawAuthor = await this.getUserById(s.userId);
+      if (s.userId !== viewerId && rawAuthor?.privacy.statusVisibility === 'nobody') continue;
+      const author = rawAuthor ? this.sanitizePeerProfile(rawAuthor, viewerId) : null;
       const views = this.db.statusViews.filter((v) => v.statusId === s.id);
       visible.push({
         ...s,
@@ -1801,8 +1973,25 @@ export class DataStore {
   }
 
   async recordStatusView(statusId: string, viewerId: string): Promise<StatusView[]> {
+    const nowIso = new Date().toISOString();
     if (this.config.useSupabase) {
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
+      const { data: statusRow } = await supabaseAdmin
+        .from('user_status')
+        .select('id, user_id, expires_at')
+        .eq('id', statusId)
+        .maybeSingle();
+      if (!statusRow || statusRow.expires_at <= nowIso) {
+        throw new HttpError(404, 'Status not found or expired');
+      }
+      if (statusRow.user_id !== viewerId && (await this.isBlockedBetween(viewerId, statusRow.user_id))) {
+        throw new HttpError(403, 'Status unavailable');
+      }
+      const rawAuthor = await this.getUserById(statusRow.user_id);
+      if (statusRow.user_id !== viewerId && rawAuthor?.privacy.statusVisibility === 'nobody') {
+        throw new HttpError(403, 'Status unavailable');
+      }
+
       await supabaseAdmin
         .from('status_views')
         .upsert({ status_id: statusId, viewer_id: viewerId }, { onConflict: 'status_id,viewer_id' });
@@ -1817,10 +2006,22 @@ export class DataStore {
           statusId: row.status_id,
           viewerId: row.viewer_id,
           viewedAt: row.viewed_at,
-          viewer: (await this.getUserById(row.viewer_id)) || undefined,
+          viewer: (await this.getUserByIdForViewer(row.viewer_id, viewerId)) || undefined,
         });
       }
       return out;
+    }
+
+    const status = this.db.statuses.find((s) => s.id === statusId && s.expiresAt > nowIso);
+    if (!status) {
+      throw new HttpError(404, 'Status not found or expired');
+    }
+    if (status.userId !== viewerId && (await this.isBlockedBetween(viewerId, status.userId))) {
+      throw new HttpError(403, 'Status unavailable');
+    }
+    const rawAuthor = await this.getUserById(status.userId);
+    if (status.userId !== viewerId && rawAuthor?.privacy.statusVisibility === 'nobody') {
+      throw new HttpError(403, 'Status unavailable');
     }
 
     const exists = this.db.statusViews.find((v) => v.statusId === statusId && v.viewerId === viewerId);
@@ -1829,7 +2030,7 @@ export class DataStore {
         id: uuidv4(),
         statusId,
         viewerId,
-        viewedAt: new Date().toISOString(),
+        viewedAt: nowIso,
       });
       this.persistLocal();
     }
@@ -1838,7 +2039,7 @@ export class DataStore {
     for (const v of views) {
       out.push({
         ...v,
-        viewer: (await this.getUserById(v.viewerId)) || undefined,
+        viewer: (await this.getUserByIdForViewer(v.viewerId, viewerId)) || undefined,
       });
     }
     return out;
@@ -1868,6 +2069,27 @@ export class DataStore {
   // --------------------------------------------------------------------------
   // CALLS (WEBRTC SIGNALING & HISTORY)
   // --------------------------------------------------------------------------
+  async getCallById(callId: string): Promise<CallRecord | null> {
+    if (this.config.useSupabase) {
+      const supabaseAdmin = getSupabaseAdmin(this.config)!;
+      const { data } = await supabaseAdmin.from('calls').select('*').eq('id', callId).maybeSingle();
+      if (!data) return null;
+      return {
+        id: data.id,
+        conversationId: data.conversation_id,
+        callerId: data.caller_id,
+        calleeId: data.callee_id,
+        type: data.type,
+        status: data.status,
+        startedAt: data.started_at,
+        endedAt: data.ended_at,
+        durationSeconds: data.duration_seconds,
+        createdAt: data.created_at,
+      };
+    }
+    return this.db.calls.find((c) => c.id === callId) || null;
+  }
+
   async createCall(input: {
     callerId: string;
     calleeId: string;
@@ -1875,8 +2097,19 @@ export class DataStore {
     type: CallType;
   }): Promise<CallRecord> {
     if (input.callerId === input.calleeId) throw new HttpError(400, 'Cannot call yourself');
+    const callee = await this.getUserById(input.calleeId);
+    if (!callee) throw new HttpError(404, 'Callee not found');
     if (await this.isBlockedBetween(input.callerId, input.calleeId)) {
       throw new HttpError(403, 'Call blocked by user privacy settings');
+    }
+    if (input.conversationId) {
+      const [callerMember, calleeMember] = await Promise.all([
+        this.isMember(input.conversationId, input.callerId),
+        this.isMember(input.conversationId, input.calleeId),
+      ]);
+      if (!callerMember || !calleeMember) {
+        throw new HttpError(403, 'Both call participants must belong to the conversation');
+      }
     }
 
     const now = new Date().toISOString();
@@ -1911,9 +2144,30 @@ export class DataStore {
 
     return {
       ...call,
-      caller: (await this.getUserById(call.callerId)) || undefined,
-      callee: (await this.getUserById(call.calleeId)) || undefined,
+      caller: (await this.getUserByIdForViewer(call.callerId, input.callerId)) || undefined,
+      callee: (await this.getUserByIdForViewer(call.calleeId, input.callerId)) || undefined,
     };
+  }
+
+  private assertValidCallTransition(
+    currentStatus: CallStatus,
+    nextStatus: CallStatus,
+    callerId: string,
+    calleeId: string,
+    actorId: string,
+  ): void {
+    if (actorId !== callerId && actorId !== calleeId) {
+      throw new HttpError(403, 'Not a participant in this call');
+    }
+    if (currentStatus === 'ended' || currentStatus === 'rejected' || currentStatus === 'missed') {
+      throw new HttpError(400, 'Call has already ended');
+    }
+    if ((nextStatus === 'accepted' || nextStatus === 'rejected') && actorId !== calleeId) {
+      throw new HttpError(403, 'Only the callee may accept or reject an incoming call');
+    }
+    if ((nextStatus === 'accepted' || nextStatus === 'rejected' || nextStatus === 'missed') && currentStatus !== 'ringing') {
+      throw new HttpError(400, 'Invalid call state transition');
+    }
   }
 
   async updateCallStatus(callId: string, actorId: string, status: CallStatus): Promise<CallRecord> {
@@ -1924,9 +2178,7 @@ export class DataStore {
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
       const { data: existing } = await supabaseAdmin.from('calls').select('*').eq('id', callId).maybeSingle();
       if (!existing) throw new HttpError(404, 'Call record not found');
-      if (existing.caller_id !== actorId && existing.callee_id !== actorId) {
-        throw new HttpError(403, 'Not a participant in this call');
-      }
+      this.assertValidCallTransition(existing.status, status, existing.caller_id, existing.callee_id, actorId);
       const startedAt = status === 'accepted' ? nowIso : existing.started_at;
       const endedAt = status === 'ended' || status === 'rejected' || status === 'missed' ? nowIso : existing.ended_at;
       const durationSeconds =
@@ -1950,16 +2202,14 @@ export class DataStore {
         endedAt: updated.ended_at,
         durationSeconds: updated.duration_seconds,
         createdAt: updated.created_at,
-        caller: (await this.getUserById(updated.caller_id)) || undefined,
-        callee: (await this.getUserById(updated.callee_id)) || undefined,
+        caller: (await this.getUserByIdForViewer(updated.caller_id, actorId)) || undefined,
+        callee: (await this.getUserByIdForViewer(updated.callee_id, actorId)) || undefined,
       };
     }
 
     const call = this.db.calls.find((c) => c.id === callId);
     if (!call) throw new HttpError(404, 'Call record not found');
-    if (call.callerId !== actorId && call.calleeId !== actorId) {
-      throw new HttpError(403, 'Not a participant in this call');
-    }
+    this.assertValidCallTransition(call.status, status, call.callerId, call.calleeId, actorId);
     call.status = status;
     if (status === 'accepted') call.startedAt = nowIso;
     if (status === 'ended' || status === 'rejected' || status === 'missed') {
@@ -1974,8 +2224,8 @@ export class DataStore {
     this.persistLocal();
     return {
       ...call,
-      caller: (await this.getUserById(call.callerId)) || undefined,
-      callee: (await this.getUserById(call.calleeId)) || undefined,
+      caller: (await this.getUserByIdForViewer(call.callerId, actorId)) || undefined,
+      callee: (await this.getUserByIdForViewer(call.calleeId, actorId)) || undefined,
     };
   }
 
@@ -2001,8 +2251,8 @@ export class DataStore {
           endedAt: row.ended_at,
           durationSeconds: row.duration_seconds,
           createdAt: row.created_at,
-          caller: (await this.getUserById(row.caller_id)) || undefined,
-          callee: (await this.getUserById(row.callee_id)) || undefined,
+          caller: (await this.getUserByIdForViewer(row.caller_id, userId)) || undefined,
+          callee: (await this.getUserByIdForViewer(row.callee_id, userId)) || undefined,
         });
       }
       return out;
@@ -2017,8 +2267,8 @@ export class DataStore {
     for (const c of calls) {
       out.push({
         ...c,
-        caller: (await this.getUserById(c.callerId)) || undefined,
-        callee: (await this.getUserById(c.calleeId)) || undefined,
+        caller: (await this.getUserByIdForViewer(c.callerId, userId)) || undefined,
+        callee: (await this.getUserByIdForViewer(c.calleeId, userId)) || undefined,
       });
     }
     return out;

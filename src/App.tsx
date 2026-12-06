@@ -2,6 +2,8 @@ import {
   Archive,
   Aperture,
   MessageSquare,
+  Mic,
+  MicOff,
   Phone,
   PhoneOff,
   Plus,
@@ -9,6 +11,7 @@ import {
   Settings,
   Users,
   Video,
+  VideoOff,
   VolumeX,
   X,
 } from 'lucide-react';
@@ -48,8 +51,14 @@ function MainMessengerShell() {
   const [onlyAdminsSend, setOnlyAdminsSend] = useState(false);
   const [activeCall, setActiveCall] = useState<CallRecord | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isCameraOff, setIsCameraOff] = useState(false);
+  const [callError, setCallError] = useState('');
+  const [modalError, setModalError] = useState('');
   const rtcRef = useRef<WebCallSession | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
@@ -58,18 +67,41 @@ function MainMessengerShell() {
   }, [remoteStream]);
 
   useEffect(() => {
+    if (localVideoRef.current && localStream) {
+      localVideoRef.current.srcObject = localStream;
+    }
+  }, [localStream]);
+
+  useEffect(() => {
     const socket = getWebSocket();
     if (!socket) return;
-    const onEnded = () => {
+    const clearCallSession = () => {
       rtcRef.current?.cleanup();
       rtcRef.current = null;
       setActiveCall(null);
       setRemoteStream(null);
+      setLocalStream(null);
+      setIsMuted(false);
+      setIsCameraOff(false);
       setIncomingCall(null);
     };
-    socket.on('call:ended', onEnded);
+    const onStatus = (payload: { call: CallRecord }) => {
+      if (payload.call && ['rejected', 'ended', 'missed'].includes(payload.call.status)) {
+        clearCallSession();
+      } else if (payload.call) {
+        setActiveCall((prev) => (prev?.id === payload.call.id ? payload.call : prev));
+      }
+    };
+    const onCallError = (payload: { message?: string }) => {
+      if (payload.message) setCallError(payload.message);
+    };
+    socket.on('call:ended', clearCallSession);
+    socket.on('call:status', onStatus);
+    socket.on('call:error', onCallError);
     return () => {
-      socket.off('call:ended', onEnded);
+      socket.off('call:ended', clearCallSession);
+      socket.off('call:status', onStatus);
+      socket.off('call:error', onCallError);
     };
   }, [setIncomingCall]);
 
@@ -78,67 +110,110 @@ function MainMessengerShell() {
   }
 
   const openNewChat = async () => {
+    setModalError('');
     setShowNewChatModal(true);
-    const res = await webApi<{ users: UserProfile[] }>('/users/search');
-    setDiscoverUsers(res.users);
+    try {
+      const res = await webApi<{ users: UserProfile[] }>('/users/search');
+      setDiscoverUsers(res.users);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Unable to load users');
+    }
   };
 
   const openCreateGroup = async () => {
+    setModalError('');
     setShowNewChatModal(false);
     setShowCreateGroupModal(true);
-    const res = await webApi<{ users: UserProfile[] }>('/users/search');
-    setDiscoverUsers(res.users);
+    try {
+      const res = await webApi<{ users: UserProfile[] }>('/users/search');
+      setDiscoverUsers(res.users);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Unable to load users');
+    }
   };
 
   const handleStartCall = async (peerId: string, type: 'voice' | 'video', conversationId?: string) => {
-    const res = await webApi<{ call: CallRecord }>('/calls', {
-      method: 'POST',
-      body: JSON.stringify({ calleeId: peerId, type, conversationId: conversationId ?? null }),
-    });
-    setActiveCall(res.call);
-    rtcRef.current = await startWebRTCSession({
-      callId: res.call.id,
-      peerUserId: peerId,
-      callType: type,
-      isCaller: true,
-      onRemoteStream: (stream) => setRemoteStream(stream),
-    });
+    setCallError('');
+    try {
+      const res = await webApi<{ call: CallRecord }>('/calls', {
+        method: 'POST',
+        body: JSON.stringify({ calleeId: peerId, type, conversationId: conversationId ?? null }),
+      });
+      setActiveCall(res.call);
+      setIsMuted(false);
+      setIsCameraOff(false);
+      const session = await startWebRTCSession({
+        callId: res.call.id,
+        peerUserId: peerId,
+        callType: type,
+        isCaller: true,
+        onRemoteStream: (stream) => setRemoteStream(stream),
+        onError: (msg) => setCallError(msg),
+      });
+      rtcRef.current = session;
+      setLocalStream(session.localStream);
+    } catch (err) {
+      setCallError(err instanceof Error ? err.message : 'Unable to start call');
+      setActiveCall(null);
+    }
   };
 
   const acceptIncomingCall = async () => {
     if (!incomingCall) return;
-    const res = await webApi<{ call: CallRecord }>(`/calls/${incomingCall.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: 'accepted' }),
-    });
-    setActiveCall(res.call);
-    setIncomingCall(null);
-    rtcRef.current = await startWebRTCSession({
-      callId: res.call.id,
-      peerUserId: res.call.callerId,
-      callType: res.call.type,
-      isCaller: false,
-      onRemoteStream: (stream) => setRemoteStream(stream),
-    });
+    setCallError('');
+    try {
+      const res = await webApi<{ call: CallRecord }>(`/calls/${incomingCall.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'accepted' }),
+      });
+      setActiveCall(res.call);
+      setIncomingCall(null);
+      setIsMuted(false);
+      setIsCameraOff(false);
+      const session = await startWebRTCSession({
+        callId: res.call.id,
+        peerUserId: res.call.callerId,
+        callType: res.call.type,
+        isCaller: false,
+        onRemoteStream: (stream) => setRemoteStream(stream),
+        onError: (msg) => setCallError(msg),
+      });
+      rtcRef.current = session;
+      setLocalStream(session.localStream);
+    } catch (err) {
+      setCallError(err instanceof Error ? err.message : 'Unable to accept call');
+    }
   };
 
   const rejectIncomingCall = async () => {
     if (!incomingCall) return;
-    await webApi(`/calls/${incomingCall.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: 'rejected' }),
-    });
-    setIncomingCall(null);
+    try {
+      await webApi(`/calls/${incomingCall.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'rejected' }),
+      });
+    } catch {
+      // Clear local modal even if call expired
+    } finally {
+      setIncomingCall(null);
+    }
   };
 
   const endActiveCall = async () => {
     if (!activeCall) return;
     const peerId = activeCall.callerId === user.id ? activeCall.calleeId : activeCall.callerId;
     getWebSocket()?.emit('call:end', { callId: activeCall.id, toUserId: peerId });
+    await webApi(`/calls/${activeCall.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'ended' }),
+    }).catch(() => undefined);
     rtcRef.current?.cleanup();
     rtcRef.current = null;
     setActiveCall(null);
     setRemoteStream(null);
+    setLocalStream(null);
+    setIsMuted(false);
+    setIsCameraOff(false);
   };
 
   const filteredConvs = conversations.filter((conv) => {
@@ -398,6 +473,7 @@ function MainMessengerShell() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {modalError ? <p className="text-xs text-red-600">{modalError}</p> : null}
             <button
               type="button"
               onClick={() => void openCreateGroup()}
@@ -412,14 +488,19 @@ function MainMessengerShell() {
                   key={u.id}
                   type="button"
                   onClick={async () => {
-                    const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
-                      method: 'POST',
-                      body: JSON.stringify({ peerUserId: u.id }),
-                    });
-                    setShowNewChatModal(false);
-                    await refreshConversations();
-                    setSelectedConversationId(res.conversation.id);
-                    setActiveTab('chats');
+                    try {
+                      setModalError('');
+                      const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
+                        method: 'POST',
+                        body: JSON.stringify({ peerUserId: u.id }),
+                      });
+                      setShowNewChatModal(false);
+                      await refreshConversations();
+                      setSelectedConversationId(res.conversation.id);
+                      setActiveTab('chats');
+                    } catch (err) {
+                      setModalError(err instanceof Error ? err.message : 'Unable to start conversation');
+                    }
                   }}
                   className="w-full text-left py-3 px-2 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-sm"
                 >
@@ -439,25 +520,31 @@ function MainMessengerShell() {
             onSubmit={async (e) => {
               e.preventDefault();
               if (!groupTitle.trim() || groupMembers.length === 0) return;
-              const res = await webApi<{ group: Conversation }>('/groups', {
-                method: 'POST',
-                body: JSON.stringify({
-                  title: groupTitle.trim(),
-                  description: groupDesc.trim(),
-                  memberIds: groupMembers,
-                  onlyAdminsCanSend: onlyAdminsSend,
-                }),
-              });
-              setShowCreateGroupModal(false);
-              setGroupTitle('');
-              setGroupDesc('');
-              setGroupMembers([]);
-              await refreshConversations();
-              setSelectedConversationId(res.group.id);
-              setActiveTab('chats');
+              try {
+                setModalError('');
+                const res = await webApi<{ group: Conversation }>('/groups', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    title: groupTitle.trim(),
+                    description: groupDesc.trim(),
+                    memberIds: groupMembers,
+                    onlyAdminsCanSend: onlyAdminsSend,
+                  }),
+                });
+                setShowCreateGroupModal(false);
+                setGroupTitle('');
+                setGroupDesc('');
+                setGroupMembers([]);
+                await refreshConversations();
+                setSelectedConversationId(res.group.id);
+                setActiveTab('chats');
+              } catch (err) {
+                setModalError(err instanceof Error ? err.message : 'Unable to create group');
+              }
             }}
             className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4"
           >
+            {modalError ? <p className="text-xs text-red-600">{modalError}</p> : null}
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-lg">{t.createGroup}</h3>
               <button type="button" onClick={() => setShowCreateGroupModal(false)}>
@@ -562,28 +649,79 @@ function MainMessengerShell() {
                 ? activeCall.callee?.fullName
                 : activeCall.caller?.fullName}
             </h3>
+            {callError ? <p className="text-xs text-red-400 mt-1">{callError}</p> : null}
           </div>
 
           {activeCall.type === 'video' ? (
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              className="w-full max-w-xl max-h-[55vh] rounded-2xl bg-slate-900 border border-slate-800 object-cover"
-            />
+            <div className="relative w-full max-w-xl">
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                className="w-full max-h-[55vh] rounded-2xl bg-slate-900 border border-slate-800 object-cover"
+              />
+              {localStream ? (
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="w-28 h-40 rounded-xl bg-slate-800 border border-slate-700 object-cover absolute bottom-3 right-3 shadow-lg"
+                />
+              ) : null}
+            </div>
           ) : (
             <div className="w-24 h-24 rounded-full bg-[#0B6E4F] flex items-center justify-center">
-              <Video className="w-10 h-10 text-white" />
+              <Phone className="w-10 h-10 text-white" />
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => void endActiveCall()}
-            className="px-8 py-3.5 rounded-full bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center gap-2"
-          >
-            <PhoneOff className="w-5 h-5" />
-            <span>{t.endCall}</span>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isMuted;
+                setIsMuted(next);
+                rtcRef.current?.toggleMute(next);
+              }}
+              className="w-12 h-12 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-white"
+              title={isMuted ? t.unmute : t.mute}
+            >
+              {isMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+
+            {activeCall.type === 'video' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextOff = !isCameraOff;
+                  setIsCameraOff(nextOff);
+                  rtcRef.current?.toggleCamera(!nextOff);
+                }}
+                className="w-12 h-12 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-white"
+                title={t.videoCall}
+              >
+                {isCameraOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => void endActiveCall()}
+              className="px-8 py-3.5 rounded-full bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center gap-2"
+            >
+              <PhoneOff className="w-5 h-5" />
+              <span>{t.endCall}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {!activeCall && callError ? (
+        <div className="fixed bottom-20 lg:bottom-6 right-6 z-50 max-w-sm rounded-xl bg-red-600 text-white px-4 py-3 text-xs shadow-lg flex items-center justify-between gap-3">
+          <span>{callError}</span>
+          <button type="button" onClick={() => setCallError('')}>
+            <X className="w-4 h-4" />
           </button>
         </div>
       ) : null}

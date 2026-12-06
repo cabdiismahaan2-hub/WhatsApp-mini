@@ -1,12 +1,15 @@
 import type { NextFunction, Request, Response } from 'express';
 import type { DataStore } from '../database/store.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import type { RealtimeService } from '../services/realtime.ts';
 
 export class AuthController {
   private store: DataStore;
+  private realtime?: RealtimeService;
 
-  constructor(store: DataStore) {
+  constructor(store: DataStore, realtime?: RealtimeService) {
     this.store = store;
+    this.realtime = realtime;
   }
 
   register = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -31,6 +34,7 @@ export class AuthController {
     try {
       if (req.authUser) {
         await this.store.setOnlineStatus(req.authUser.id, false);
+        this.realtime?.emitPresenceUpdate(req.authUser, false);
       }
       res.json({ success: true });
     } catch (err) {

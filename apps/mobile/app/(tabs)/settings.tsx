@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useApp } from '../../src/context/AppContext';
 import { apiRequest } from '../../src/lib/api';
 
@@ -8,10 +8,19 @@ export default function SettingsScreen() {
   const router = useRouter();
   const { user, t, language, setLanguage, themeMode, setThemeMode, isDark, logout } = useApp();
 
-  const handleDeleteAccount = async () => {
-    await apiRequest('/users/me', { method: 'DELETE' });
-    await logout();
-    router.replace('/(auth)/welcome');
+  const handleDeleteAccount = () => {
+    Alert.alert(t.deleteAccount, t.deleteAccountWarning, [
+      { text: t.cancel, style: 'cancel' },
+      {
+        text: t.confirm,
+        style: 'destructive',
+        onPress: async () => {
+          await apiRequest('/users/me', { method: 'DELETE' });
+          await logout();
+          router.replace('/(auth)/welcome');
+        },
+      },
+    ]);
   };
 
   return (

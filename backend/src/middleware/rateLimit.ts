@@ -23,3 +23,12 @@ export const uploadRateLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Upload rate limit exceeded. Please wait a moment.' },
 });
+
+export const messagingRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 90,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Messaging rate limit exceeded. Please pause briefly.' },
+});
+

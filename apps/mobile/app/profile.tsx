@@ -2,7 +2,8 @@ import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useApp } from '../src/context/AppContext';
-import { API_BASE_URL, apiRequest, getStoredToken } from '../src/lib/api';
+import { API_BASE_URL, apiRequest } from '../src/lib/api';
+import { uploadMobileFile } from '../src/lib/mediaUpload';
 
 export default function ProfileScreen() {
   const { user, t, isDark, refreshProfile } = useApp();
@@ -11,64 +12,61 @@ export default function ProfileScreen() {
   const [phoneNumber, setPhoneNumber] = useState(user?.phoneNumber || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   const saveProfile = async () => {
     setStatusMsg('');
-    await apiRequest('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ fullName, username, phoneNumber, bio }),
-    });
-    await refreshProfile();
-    setStatusMsg('✓');
+    setErrorMsg('');
+    try {
+      await apiRequest('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ fullName, username, phoneNumber, bio }),
+      });
+      await refreshProfile();
+      setStatusMsg('✓');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile');
+    }
   };
 
   const uploadAvatar = async () => {
-    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'] });
-    if (picked.canceled || !picked.assets[0]) return;
-    const asset = picked.assets[0];
-    const fileName = asset.fileName || `avatar_${Date.now()}.jpg`;
-    const mimeType = asset.mimeType || 'image/jpeg';
+    setErrorMsg('');
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'] });
+      if (picked.canceled || !picked.assets[0]) return;
+      const asset = picked.assets[0];
+      const fileName = asset.fileName || `avatar_${Date.now()}.jpg`;
+      const mimeType = asset.mimeType || 'image/jpeg';
 
-    const auth = await apiRequest<{ storagePath: string; signedUploadUrl: string; signedReadUrl: string }>(
-      '/media/authorize-upload',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          bucket: 'avatars',
-          fileName,
-          mimeType,
-          fileSize: asset.fileSize || 102400,
-        }),
-      },
-    );
+      const uploaded = await uploadMobileFile({
+        uri: asset.uri,
+        fileName,
+        mimeType,
+        fileSize: asset.fileSize || 102400,
+        bucket: 'avatars',
+      });
 
-    const form = new FormData();
-    form.append('file', { uri: asset.uri, name: fileName, type: mimeType } as unknown as Blob);
-    const token = await getStoredToken();
-    const targetUrl = auth.signedUploadUrl.startsWith('http')
-      ? auth.signedUploadUrl
-      : `${API_BASE_URL}${auth.signedUploadUrl}`;
-
-    const uploadRes = await fetch(targetUrl, {
-      method: auth.signedUploadUrl.startsWith('http') ? 'PUT' : 'POST',
-      headers: auth.signedUploadUrl.startsWith('http') ? {} : { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const uploadJson = await uploadRes.json().catch(() => ({}));
-    const avatarUrl = uploadJson.signedReadUrl || auth.signedReadUrl;
-
-    await apiRequest('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ avatarUrl }),
-    });
-    await refreshProfile();
+      await apiRequest('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: uploaded.signedReadUrl }),
+      });
+      await refreshProfile();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload avatar');
+    }
   };
 
   return (
     <ScrollView contentContainerStyle={[styles.container, isDark && styles.darkBg]}>
+      {errorMsg ? <Text style={{ color: '#DC2626', fontSize: 13 }}>{errorMsg}</Text> : null}
       <Pressable style={styles.avatarWrap} onPress={() => void uploadAvatar()}>
         {user?.avatarUrl ? (
-          <Image source={{ uri: user.avatarUrl }} style={styles.avatarImg} />
+          <Image
+            source={{
+              uri: user.avatarUrl.startsWith('http') ? user.avatarUrl : `${API_BASE_URL}${user.avatarUrl}`,
+            }}
+            style={styles.avatarImg}
+          />
         ) : (
           <View style={styles.avatarPlaceholder}>
             <Text style={styles.avatarInitials}>

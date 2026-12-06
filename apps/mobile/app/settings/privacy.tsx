@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
-import type { PrivacyVisibility, UserProfile } from '../../../packages/shared/src/types';
-import { useApp } from '../src/context/AppContext';
-import { apiRequest } from '../src/lib/api';
+import type { PrivacyVisibility, UserProfile } from '../../../../packages/shared/src/types';
+import { useApp } from '../../src/context/AppContext';
+import { apiRequest } from '../../src/lib/api';
 
 export default function PrivacySettingsScreen() {
   const { user, t, isDark, refreshProfile } = useApp();
   const [blocked, setBlocked] = useState<UserProfile[]>([]);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const loadBlocked = useCallback(async () => {
-    const res = await apiRequest<{ users: UserProfile[] }>('/users/me/blocks');
-    setBlocked(res.users);
+    try {
+      const res = await apiRequest<{ users: UserProfile[] }>('/users/me/blocks');
+      setBlocked(res.users);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load blocked users');
+    }
   }, []);
 
   useEffect(() => {
@@ -18,23 +23,34 @@ export default function PrivacySettingsScreen() {
   }, [loadBlocked]);
 
   const updatePrivacy = async (patch: Partial<UserProfile['privacy']>) => {
-    await apiRequest('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ privacy: patch }),
-    });
-    await refreshProfile();
+    setErrorMsg('');
+    try {
+      await apiRequest('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ privacy: patch }),
+      });
+      await refreshProfile();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update privacy settings');
+    }
   };
 
   const cycleVisibility = (current: PrivacyVisibility): PrivacyVisibility =>
     current === 'everyone' ? 'contacts' : current === 'contacts' ? 'nobody' : 'everyone';
 
   const unblock = async (uid: string) => {
-    await apiRequest(`/users/${uid}/block`, { method: 'DELETE' });
-    await loadBlocked();
+    setErrorMsg('');
+    try {
+      await apiRequest(`/users/${uid}/block`, { method: 'DELETE' });
+      await loadBlocked();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to unblock user');
+    }
   };
 
   return (
     <View style={[styles.container, isDark && styles.darkBg]}>
+      {errorMsg ? <Text style={{ color: '#DC2626', fontSize: 13 }}>{errorMsg}</Text> : null}
       <Pressable
         style={styles.row}
         onPress={() =>

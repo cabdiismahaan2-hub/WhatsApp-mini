@@ -37,11 +37,17 @@ export function StatusPanel() {
   const [bgColor, setBgColor] = useState(STATUS_COLORS[0]);
   const [activeStatus, setActiveStatus] = useState<UserStatus | null>(null);
   const [viewers, setViewers] = useState<StatusView[]>([]);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatuses = useCallback(async () => {
-    const res = await webApi<{ statuses: UserStatus[] }>('/statuses');
-    setStatuses(res.statuses);
+    try {
+      const res = await webApi<{ statuses: UserStatus[] }>('/statuses');
+      setStatuses(res.statuses);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load statuses');
+    }
   }, []);
 
   useEffect(() => {
@@ -51,53 +57,72 @@ export function StatusPanel() {
   const handlePostText = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
-    await webApi('/statuses', {
-      method: 'POST',
-      body: JSON.stringify({
-        mediaType: 'text',
-        textContent: text.trim(),
-        backgroundColor: bgColor,
-      }),
-    });
-    setText('');
-    await loadStatuses();
+    setErrorMsg('');
+    try {
+      await webApi('/statuses', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: 'text',
+          textContent: text.trim(),
+          backgroundColor: bgColor,
+        }),
+      });
+      setText('');
+      await loadStatuses();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to publish status');
+    }
   };
 
   const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const uploaded = await uploadMediaFile({
-      file,
-      fileName: file.name,
-      mimeType: file.type || 'image/jpeg',
-      bucket: 'status-media',
-    });
-    await webApi('/statuses', {
-      method: 'POST',
-      body: JSON.stringify({
-        mediaType: file.type.startsWith('video/') ? 'video' : 'image',
-        mediaPath: uploaded.storagePath,
-        caption: text.trim() || null,
-      }),
-    });
-    setText('');
-    e.target.value = '';
-    await loadStatuses();
+    setErrorMsg('');
+    setUploading(true);
+    try {
+      const uploaded = await uploadMediaFile({
+        file,
+        fileName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        bucket: 'status-media',
+      });
+      await webApi('/statuses', {
+        method: 'POST',
+        body: JSON.stringify({
+          mediaType: file.type.startsWith('video/') ? 'video' : 'image',
+          mediaPath: uploaded.storagePath,
+          caption: text.trim() || null,
+        }),
+      });
+      setText('');
+      await loadStatuses();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload status');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
   };
 
   const viewStatus = async (s: UserStatus) => {
+    setErrorMsg('');
     setActiveStatus(s);
-    const res = await webApi<{ views: StatusView[] }>(`/statuses/${s.id}/view`, { method: 'POST' });
-    setViewers(res.views);
+    try {
+      const res = await webApi<{ views: StatusView[] }>(`/statuses/${s.id}/view`, { method: 'POST' });
+      setViewers(res.views);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load status viewers');
+    }
   };
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50 dark:bg-slate-950 space-y-6">
       <div className="max-w-3xl mx-auto space-y-6">
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          {errorMsg ? <p className="text-xs text-red-600">{errorMsg}</p> : null}
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t.myStatus}</h2>
-            <span className="text-xs text-slate-500">{t.statusExpires24h}</span>
+            <span className="text-xs text-slate-500">{uploading ? t.loading : t.statusExpires24h}</span>
           </div>
 
           <form onSubmit={handlePostText} className="space-y-3">
@@ -187,9 +212,13 @@ export function StatusPanel() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await webApi(`/statuses/${activeStatus.id}`, { method: 'DELETE' });
-                    setActiveStatus(null);
-                    await loadStatuses();
+                    try {
+                      await webApi(`/statuses/${activeStatus.id}`, { method: 'DELETE' });
+                      setActiveStatus(null);
+                      await loadStatuses();
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete status');
+                    }
                   }}
                   className="text-red-200 hover:underline font-semibold"
                 >
@@ -363,13 +392,18 @@ export function ContactsAndSearchPanel({ mode }: { mode: 'contacts' | 'search' }
   }, [mode, query]);
 
   const startDirect = async (peerUserId: string) => {
-    const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
-      method: 'POST',
-      body: JSON.stringify({ peerUserId }),
-    });
-    await refreshConversations();
-    setSelectedConversationId(res.conversation.id);
-    setActiveTab('chats');
+    setJoinErr('');
+    try {
+      const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
+        method: 'POST',
+        body: JSON.stringify({ peerUserId }),
+      });
+      await refreshConversations();
+      setSelectedConversationId(res.conversation.id);
+      setActiveTab('chats');
+    } catch (err) {
+      setJoinErr(err instanceof Error ? err.message : 'Unable to start conversation');
+    }
   };
 
   const joinGroup = async (e: React.FormEvent) => {
@@ -501,6 +535,8 @@ export function SettingsAndProfilePanel() {
   const [phoneNumber, setPhoneNumber] = useState(user?.phoneNumber || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [savedNotice, setSavedNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState<UserProfile[]>([]);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -525,33 +561,53 @@ export function SettingsAndProfilePanel() {
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedNotice('');
-    await webApi('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ fullName, username, phoneNumber, bio }),
-    });
-    await refreshProfile();
-    setSavedNotice('✓');
+    setErrorMsg('');
+    try {
+      await webApi('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ fullName, username, phoneNumber, bio }),
+      });
+      await refreshProfile();
+      setSavedNotice('✓');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save profile');
+    }
   };
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const uploaded = await uploadMediaFile({
-      file,
-      fileName: file.name,
-      mimeType: file.type || 'image/jpeg',
-      bucket: 'avatars',
-    });
-    await webApi('/users/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ avatarUrl: uploaded.signedReadUrl }),
-    });
-    await refreshProfile();
+    setErrorMsg('');
+    try {
+      const uploaded = await uploadMediaFile({
+        file,
+        fileName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        bucket: 'avatars',
+      });
+      await webApi('/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: uploaded.signedReadUrl }),
+      });
+      await refreshProfile();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload avatar');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50 dark:bg-slate-950">
       <div className="max-w-3xl mx-auto space-y-6">
+        {errorMsg ? (
+          <div className="rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 px-4 py-2.5 text-xs text-red-700 dark:text-red-200 flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg('')}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ) : null}
         <div className="flex items-center gap-2 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
           {(
             [
@@ -614,26 +670,54 @@ export function SettingsAndProfilePanel() {
               </button>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-[#0B6E4F] text-[#0B6E4F] font-semibold text-sm"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>{t.logout}</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await webApi('/users/me', { method: 'DELETE' });
-                  await logout();
-                }}
-                className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-red-600 text-red-600 font-semibold text-sm"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>{t.deleteAccount}</span>
-              </button>
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div className="flex flex-col sm:flex-row gap-3">
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-[#0B6E4F] text-[#0B6E4F] font-semibold text-sm"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{t.logout}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-red-600 text-red-600 font-semibold text-sm"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{t.deleteAccount}</span>
+                </button>
+              </div>
+              {confirmDelete ? (
+                <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-4 space-y-3">
+                  <p className="text-xs text-red-700 dark:text-red-200">{t.deleteAccountWarning}</p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await webApi('/users/me', { method: 'DELETE' });
+                          await logout();
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Unable to delete account');
+                          setConfirmDelete(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                    >
+                      {t.confirm}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           </div>
         ) : settingsPanel === 'profile' ? (
@@ -726,13 +810,18 @@ export function SettingsAndProfilePanel() {
                 <select
                   value={user?.privacy[row.key] || 'everyone'}
                   onChange={async (e) => {
-                    await webApi('/users/me', {
-                      method: 'PATCH',
-                      body: JSON.stringify({
-                        privacy: { [row.key]: e.target.value as PrivacyVisibility },
-                      }),
-                    });
-                    await refreshProfile();
+                    setErrorMsg('');
+                    try {
+                      await webApi('/users/me', {
+                        method: 'PATCH',
+                        body: JSON.stringify({
+                          privacy: { [row.key]: e.target.value as PrivacyVisibility },
+                        }),
+                      });
+                      await refreshProfile();
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Unable to update privacy');
+                    }
                   }}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm"
                 >
@@ -749,11 +838,16 @@ export function SettingsAndProfilePanel() {
                 type="checkbox"
                 checked={user?.privacy.readReceiptsEnabled ?? true}
                 onChange={async (e) => {
-                  await webApi('/users/me', {
-                    method: 'PATCH',
-                    body: JSON.stringify({ privacy: { readReceiptsEnabled: e.target.checked } }),
-                  });
-                  await refreshProfile();
+                  setErrorMsg('');
+                  try {
+                    await webApi('/users/me', {
+                      method: 'PATCH',
+                      body: JSON.stringify({ privacy: { readReceiptsEnabled: e.target.checked } }),
+                    });
+                    await refreshProfile();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Unable to update privacy');
+                  }
                 }}
               />
             </label>
@@ -769,8 +863,13 @@ export function SettingsAndProfilePanel() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await webApi(`/users/${b.id}/block`, { method: 'DELETE' });
-                        setBlockedUsers((prev) => prev.filter((x) => x.id !== b.id));
+                        setErrorMsg('');
+                        try {
+                          await webApi(`/users/${b.id}/block`, { method: 'DELETE' });
+                          setBlockedUsers((prev) => prev.filter((x) => x.id !== b.id));
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Unable to unblock user');
+                        }
                       }}
                       className="text-xs font-semibold text-[#0B6E4F]"
                     >
@@ -799,13 +898,18 @@ export function SettingsAndProfilePanel() {
                     type="checkbox"
                     checked={user?.notificationPrefs[pref.key] ?? true}
                     onChange={async (e) => {
-                      await webApi('/users/me', {
-                        method: 'PATCH',
-                        body: JSON.stringify({
-                          notificationPrefs: { [pref.key]: e.target.checked },
-                        }),
-                      });
-                      await refreshProfile();
+                      setErrorMsg('');
+                      try {
+                        await webApi('/users/me', {
+                          method: 'PATCH',
+                          body: JSON.stringify({
+                            notificationPrefs: { [pref.key]: e.target.checked },
+                          }),
+                        });
+                        await refreshProfile();
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Unable to save preference');
+                      }
                     }}
                   />
                 </label>
@@ -819,8 +923,12 @@ export function SettingsAndProfilePanel() {
                     key={n.id}
                     type="button"
                     onClick={async () => {
-                      await webApi(`/notifications/${n.id}/read`, { method: 'PATCH' });
-                      await refreshNotifications();
+                      try {
+                        await webApi(`/notifications/${n.id}/read`, { method: 'PATCH' });
+                        await refreshNotifications();
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Unable to mark notification read');
+                      }
                     }}
                     className="w-full text-left px-5 py-3 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60"
                   >

@@ -1,8 +1,12 @@
+import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '../configuration/env.ts';
 import type { DataStore } from '../database/store.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { verifyMediaSignature } from '../utilities/crypto.ts';
+
+const ALLOWED_BUCKETS = new Set(['avatars', 'group-avatars', 'chat-media', 'voice-notes', 'status-media']);
+const INLINE_SAFE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.webm', '.mov', '.mp3', '.m4a', '.ogg', '.wav', '.aac']);
 
 export class MediaController {
   private config: AppConfig;
@@ -34,15 +38,24 @@ export class MediaController {
       const bucket = String(req.query.bucket || req.body.bucket || 'chat-media');
       const storagePath = String(req.query.path || req.body.path || '');
       const file = req.file;
-      if (!file || !storagePath) {
-        res.status(400).json({ error: 'Missing file or storage path' });
+      if (!file || !storagePath || !ALLOWED_BUCKETS.has(bucket)) {
+        res.status(400).json({ error: 'Missing or invalid file, bucket, or storage path' });
         return;
       }
+
+      this.store.validateMediaUploadRules(bucket, file.mimetype, file.size);
 
       if (bucket === 'chat-media' || bucket === 'voice-notes') {
         const convId = storagePath.split('/')[0];
         if (!convId || !(await this.store.isMember(convId, req.authUser!.id))) {
           res.status(403).json({ error: 'Not authorized to upload to this conversation' });
+          return;
+        }
+      } else if (bucket === 'group-avatars') {
+        const convId = storagePath.split('/')[0];
+        const membership = convId ? await this.store.getMembership(convId, req.authUser!.id) : null;
+        if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+          res.status(403).json({ error: 'Only group administrators can upload group avatars' });
           return;
         }
       } else if (!storagePath.startsWith(`${req.authUser!.id}/`)) {
@@ -71,8 +84,8 @@ export class MediaController {
       const expires = Number(req.query.expires || 0);
       const sig = String(req.query.sig || '');
 
-      if (!bucket || !storagePath || !expires || !sig) {
-        res.status(400).json({ error: 'Missing signed URL parameters' });
+      if (!bucket || !storagePath || !expires || !sig || !ALLOWED_BUCKETS.has(bucket)) {
+        res.status(400).json({ error: 'Missing or invalid signed URL parameters' });
         return;
       }
 
@@ -83,6 +96,13 @@ export class MediaController {
       }
 
       const filePath = this.store.resolveLocalMediaFile(bucket, storagePath);
+      const ext = path.extname(filePath).toLowerCase();
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      if (!INLINE_SAFE_EXTS.has(ext)) {
+        const safeDownloadName = path.basename(filePath).replace(/[^a-zA-Z0-9._-]/g, '_');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+      }
       res.sendFile(filePath);
     } catch (err) {
       next(err);

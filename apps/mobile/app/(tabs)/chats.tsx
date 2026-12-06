@@ -29,7 +29,7 @@ export default function ChatsScreen() {
     await apiRequest(`/conversations/${conv.id}/flags`, {
       method: 'PATCH',
       body: JSON.stringify({ isArchived: !myMember?.isArchived }),
-    });
+    }).catch(() => undefined);
     await refreshConversations();
   };
 
@@ -58,6 +58,7 @@ export default function ChatsScreen() {
         ListEmptyComponent={<Text style={styles.empty}>{t.noChats}</Text>}
         renderItem={({ item }) => {
           const myMember = item.members?.find((m) => m.userId === user?.id);
+          const peer = item.type === 'direct' ? item.members?.find((m) => m.userId !== user?.id) : null;
           const title = getTitle(item);
           return (
             <Pressable
@@ -67,6 +68,7 @@ export default function ChatsScreen() {
             >
               <View style={styles.avatar}>
                 <Text style={styles.avatarText}>{title.slice(0, 2).toUpperCase()}</Text>
+                {peer?.profile?.isOnline ? <View style={styles.onlineDot} /> : null}
               </View>
               <View style={styles.rowBody}>
                 <View style={styles.rowTop}>
@@ -89,6 +91,13 @@ export default function ChatsScreen() {
                       : item.lastMessage?.content || `[${item.lastMessage?.type || 'chat'}]`}
                   </Text>
                   <View style={styles.metaRight}>
+                    <Pressable onPress={() => void toggleArchive(item)} hitSlop={8}>
+                      <Ionicons
+                        name={myMember?.isArchived ? 'arrow-undo-outline' : 'archive-outline'}
+                        size={16}
+                        color="#64748B"
+                      />
+                    </Pressable>
                     {myMember?.isMuted ? (
                       <Ionicons name="volume-mute" size={15} color="#94A3B8" />
                     ) : null}
@@ -140,6 +149,18 @@ const styles = StyleSheet.create({
     backgroundColor: '#0B6E4F',
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  onlineDot: {
+    position: 'absolute',
+    right: 1,
+    bottom: 1,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#22C55E',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
   },
   avatarText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
   rowBody: { flex: 1, gap: 4 },
@@ -149,7 +170,7 @@ const styles = StyleSheet.create({
   time: { fontSize: 12, color: '#64748B' },
   rowBottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   preview: { fontSize: 14, color: '#64748B', flex: 1 },
-  metaRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   unreadCount: {
     backgroundColor: '#0B6E4F',
     color: '#FFFFFF',

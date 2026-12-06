@@ -9,7 +9,7 @@ import { SocialController } from '../controllers/socialController.ts';
 import { UsersController } from '../controllers/usersController.ts';
 import type { DataStore } from '../database/store.ts';
 import { createAuthMiddleware } from '../middleware/auth.ts';
-import { apiRateLimiter, authRateLimiter, uploadRateLimiter } from '../middleware/rateLimit.ts';
+import { apiRateLimiter, authRateLimiter, messagingRateLimiter, uploadRateLimiter } from '../middleware/rateLimit.ts';
 import { validateBody } from '../middleware/validate.ts';
 import type { NotificationService } from '../services/notifications.ts';
 import type { RealtimeService } from '../services/realtime.ts';
@@ -49,7 +49,7 @@ export function createApiRouter(deps: {
   const router = Router();
   const requireAuth = createAuthMiddleware(deps.config, deps.store);
 
-  const authCtrl = new AuthController(deps.store);
+  const authCtrl = new AuthController(deps.store, deps.realtime);
   const usersCtrl = new UsersController(deps.store);
   const msgCtrl = new MessagingController(deps.store, deps.realtime, deps.notifications);
   const groupsCtrl = new GroupsController(deps.store, deps.realtime);
@@ -93,7 +93,7 @@ export function createApiRouter(deps: {
   router.get('/conversations/:id/messages', requireAuth, msgCtrl.listMessages);
 
   router.get('/messages/search', requireAuth, msgCtrl.searchMessages);
-  router.post('/messages', requireAuth, validateBody(sendMessageSchema), msgCtrl.sendMessage);
+  router.post('/messages', requireAuth, messagingRateLimiter, validateBody(sendMessageSchema), msgCtrl.sendMessage);
   router.patch('/messages/:id', requireAuth, validateBody(editMessageSchema), msgCtrl.editMessage);
   router.delete('/messages/:id', requireAuth, msgCtrl.deleteMessage);
   router.post('/messages/:id/reactions', requireAuth, validateBody(reactionSchema), msgCtrl.toggleReaction);
@@ -121,7 +121,7 @@ export function createApiRouter(deps: {
   // Voice & Video Calls (WebRTC Signaling & History)
   router.get('/calls/ice-servers', requireAuth, socialCtrl.getIceServers);
   router.get('/calls', requireAuth, socialCtrl.listCalls);
-  router.post('/calls', requireAuth, validateBody(initiateCallSchema), socialCtrl.initiateCall);
+  router.post('/calls', requireAuth, messagingRateLimiter, validateBody(initiateCallSchema), socialCtrl.initiateCall);
   router.patch('/calls/:id', requireAuth, validateBody(updateCallStatusSchema), socialCtrl.updateCall);
 
   // Push Notifications & Device Tokens
