@@ -26,7 +26,7 @@ export default function WelcomeScreen() {
 
       <View style={styles.hero}>
         <Image
-          source={require('../../../../src/assets/images/app_icon_emblem_1796557316007.jpg')}
+          source={require('../../assets/images/app_icon_emblem_1796557316007.jpg')}
           style={styles.emblem}
         />
         <Text style={[styles.title, isDark && styles.textLight]}>{t.welcomeTitle}</Text>
