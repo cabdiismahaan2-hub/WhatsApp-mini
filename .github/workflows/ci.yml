@@ -38,3 +38,9 @@ jobs:
           npm ci
           npm run lint
           npm run build
+
+      - name: Verify Expo mobile TypeScript types
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run lint

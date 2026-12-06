@@ -394,6 +394,10 @@ export function AuthFlow() {
                 {submitting ? t.loading : t.login}
               </button>
 
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {t.testPhoneAuthNote}
+              </p>
+
               <p className="text-sm text-center text-slate-600 dark:text-slate-400">
                 <button
                   type="button"

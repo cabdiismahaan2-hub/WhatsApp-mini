@@ -99,21 +99,23 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     });
     assert.equal(missingCountryCode.status, 400);
 
-    const regA = await api<{ accessToken: string; user: { id: string; username: string; phoneNumber: string } }>(
-      '/auth/register',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          email: 'amina.test@iskuxidhka.so',
-          password: 'StrongPassword123!',
-          username: 'amina_test',
-          fullName: 'Amina Test',
-          phoneNumber: '+252 61 500 0001',
-        }),
-      },
-    );
+    const regA = await api<{
+      accessToken: string;
+      phoneVerified: boolean;
+      user: { id: string; username: string; phoneNumber: string };
+    }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'amina.test@iskuxidhka.so',
+        password: 'StrongPassword123!',
+        username: 'amina_test',
+        fullName: 'Amina Test',
+        phoneNumber: '+252 61 500 0001',
+      }),
+    });
     assert.equal(regA.status, 201);
     assert.ok(regA.data.accessToken);
+    assert.equal(regA.data.phoneVerified, false);
     assert.equal(regA.data.user.phoneNumber, '+252615000001');
     userAToken = regA.data.accessToken;
     userAId = regA.data.user.id;
@@ -130,6 +132,32 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
       }),
     });
     assert.equal(dupPhone.status, 409);
+
+    // Duplicate email with distinct phone must be rejected with 409
+    const dupEmail = await api<{ error: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'amina.test@iskuxidhka.so',
+        password: 'StrongPassword123!',
+        username: 'amina_other',
+        fullName: 'Amina Other',
+        phoneNumber: '+252615000099',
+      }),
+    });
+    assert.equal(dupEmail.status, 409);
+
+    // Duplicate username with distinct phone/email must be rejected with 409
+    const dupUsername = await api<{ error: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: 'amina.other@iskuxidhka.so',
+        password: 'StrongPassword123!',
+        username: 'amina_test',
+        fullName: 'Amina Other',
+        phoneNumber: '+252615000098',
+      }),
+    });
+    assert.equal(dupUsername.status, 409);
 
     const regB = await api<{ accessToken: string; user: { id: string; phoneNumber: string } }>('/auth/register', {
       method: 'POST',
@@ -161,18 +189,20 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     userCId = regC.data.user.id;
 
     // Phone-only test registration (no email or username required)
-    const regPhoneOnly = await api<{ accessToken: string; user: { id: string; phoneNumber: string; username: string } }>(
-      '/auth/register',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: 'Fartun PhoneOnly',
-          phoneNumber: '+252615000004',
-          password: 'StrongPassword123!',
-        }),
-      },
-    );
+    const regPhoneOnly = await api<{
+      accessToken: string;
+      phoneVerified: boolean;
+      user: { id: string; phoneNumber: string; username: string };
+    }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: 'Fartun PhoneOnly',
+        phoneNumber: '+252615000004',
+        password: 'StrongPassword123!',
+      }),
+    });
     assert.equal(regPhoneOnly.status, 201);
+    assert.equal(regPhoneOnly.data.phoneVerified, false);
     assert.equal(regPhoneOnly.data.user.phoneNumber, '+252615000004');
     assert.ok(regPhoneOnly.data.user.username.length >= 3);
   });

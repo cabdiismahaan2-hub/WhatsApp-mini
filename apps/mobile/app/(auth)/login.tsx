@@ -58,6 +58,8 @@ export default function LoginScreen() {
           {submitting ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.submitText}>{t.login}</Text>}
         </Pressable>
 
+        <Text style={styles.note}>{t.testPhoneAuthNote}</Text>
+
         <Pressable onPress={() => router.push('/(auth)/forgot-password')}>
           <Text style={styles.linkText}>{t.forgotPassword}</Text>
         </Pressable>
@@ -87,6 +89,7 @@ const styles = StyleSheet.create({
   inputDark: { borderColor: '#334155', backgroundColor: '#111B21', color: '#F8FAFC' },
   submitBtn: { backgroundColor: '#0B6E4F', paddingVertical: 15, borderRadius: 10, alignItems: 'center', marginTop: 6 },
   submitText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  note: { color: '#64748B', fontSize: 12, textAlign: 'center', marginTop: 4 },
   linkText: { color: '#0B6E4F', textAlign: 'center', marginTop: 10, fontWeight: '600' },
   error: { color: '#DC2626', marginBottom: 10, fontSize: 14 },
 });

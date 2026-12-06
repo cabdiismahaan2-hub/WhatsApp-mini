@@ -78,8 +78,10 @@ export async function createMobilePeerConnection(params: {
     }
   };
 
-  const handleOffer = async (payload: { callId: string; fromUserId: string; sdp: RTCSessionDescriptionInit }) => {
-    if (payload.callId !== params.callId) return;
+  type MobileSessionDescriptionInit = ConstructorParameters<typeof RTCSessionDescription>[0];
+
+  const handleOffer = async (payload: { callId: string; fromUserId: string; sdp: MobileSessionDescriptionInit }) => {
+    if (payload.callId !== params.callId || !payload.sdp?.sdp) return;
     try {
       await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
       hasRemoteDescription = true;
@@ -92,8 +94,8 @@ export async function createMobilePeerConnection(params: {
     }
   };
 
-  const handleAnswer = async (payload: { callId: string; sdp: RTCSessionDescriptionInit }) => {
-    if (payload.callId !== params.callId) return;
+  const handleAnswer = async (payload: { callId: string; sdp: MobileSessionDescriptionInit }) => {
+    if (payload.callId !== params.callId || !payload.sdp?.sdp) return;
     try {
       await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
       hasRemoteDescription = true;

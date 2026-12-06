@@ -41,9 +41,31 @@ BEGIN
 END;
 $$;
 
--- 2. Normalize existing non-empty phone numbers safely and enforce uniqueness
--- Only add the partial unique index if existing data has no duplicates;
--- non-empty distinct phone numbers are enforced uniquely while leaving legacy '' untouched.
+-- 2. Trigger to keep profiles.phone_number normalized on every insert or update
+CREATE OR REPLACE FUNCTION public.normalize_profile_phone()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.phone_number IS NOT NULL THEN
+    NEW.phone_number := public.normalize_phone_number(NEW.phone_number);
+  ELSE
+    NEW.phone_number := '';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_profiles_normalize_phone ON public.profiles;
+CREATE TRIGGER trg_profiles_normalize_phone
+  BEFORE INSERT OR UPDATE OF phone_number ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.normalize_profile_phone();
+
+-- 3. Normalize existing non-empty phone numbers safely and enforce uniqueness
+-- Adds partial unique indexes on non-empty normalized phone numbers without
+-- crashing if duplicate legacy rows exist, while preserving empty strings ('').
 DO $$
 BEGIN
   UPDATE public.profiles
@@ -57,14 +79,20 @@ BEGIN
     GROUP BY public.normalize_phone_number(phone_number)
     HAVING COUNT(*) > 1
   ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_phone_number_unique
+      ON public.profiles (phone_number)
+      WHERE phone_number <> '';
+
     CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_phone_normalized_unique
       ON public.profiles ((public.normalize_phone_number(phone_number)))
       WHERE public.normalize_phone_number(phone_number) <> '';
+  ELSE
+    RAISE WARNING 'Duplicate non-empty phone_number values detected in public.profiles; resolve duplicates before enforcing idx_profiles_phone_number_unique.';
   END IF;
 END
 $$;
 
--- 3. Update auth user signup trigger to persist normalized phone numbers
+-- 4. Update auth user signup trigger to persist normalized phone numbers
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -102,7 +130,7 @@ BEGIN
 END;
 $$;
 
--- 4. Privacy-preserving phone lookup RPC (returns exact normalized match only, never dumps table)
+-- 5. Privacy-preserving indexed exact phone lookup RPC (returns exact normalized match only)
 CREATE OR REPLACE FUNCTION public.find_user_by_phone(phone_query TEXT)
 RETURNS TABLE (
   id UUID,
@@ -143,9 +171,9 @@ BEGIN
     CASE WHEN p.last_seen_visibility = 'nobody' THEN NULL ELSE p.last_seen_at END AS last_seen_at
   FROM public.profiles p
   WHERE p.id <> auth.uid()
-    AND public.normalize_phone_number(p.phone_number) = normalized
+    AND p.phone_number = normalized
     AND NOT public.is_blocked_between(auth.uid(), p.id)
-  LIMIT 5;
+  LIMIT 1;
 END;
 $$;
 

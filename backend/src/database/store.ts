@@ -192,6 +192,30 @@ export class DataStore {
     return `${(base || 'user').slice(0, 14)}_${crypto.randomBytes(3).toString('hex')}`;
   }
 
+  private mapDuplicateConstraintError(err: { code?: string; message?: string; status?: number } | null | undefined): HttpError | null {
+    if (!err) return null;
+    const msg = String(err.message || '');
+    const lower = msg.toLowerCase();
+    const isUnique =
+      err.code === '23505' ||
+      lower.includes('duplicate key') ||
+      lower.includes('unique constraint') ||
+      lower.includes('already registered') ||
+      lower.includes('already been registered') ||
+      lower.includes('already exists');
+    if (!isUnique) return null;
+    if (lower.includes('phone')) {
+      return new HttpError(409, 'Phone number is already registered');
+    }
+    if (lower.includes('username')) {
+      return new HttpError(409, 'Username is already taken');
+    }
+    if (lower.includes('email')) {
+      return new HttpError(409, 'Email is already registered');
+    }
+    return new HttpError(409, 'Account with these credentials already exists');
+  }
+
   async registerUser(input: {
     email?: string;
     password: string;
@@ -199,7 +223,7 @@ export class DataStore {
     fullName: string;
     phoneNumber: string;
     language?: SupportedLanguage;
-  }): Promise<{ accessToken: string; user: UserProfile; verificationRequired: boolean }> {
+  }): Promise<{ accessToken: string; user: UserProfile; verificationRequired: boolean; phoneVerified: boolean }> {
     const normalizedPhone = normalizePhoneNumber(input.phoneNumber);
     if (!isValidPhoneNumber(normalizedPhone)) {
       throw new HttpError(400, 'Invalid phone number format. Use international format such as +252615000001');
@@ -214,21 +238,39 @@ export class DataStore {
       const supabaseAnon = getSupabaseAnon(this.config)!;
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
 
-      // Enforce duplicate normalized phone prevention before creating auth user
-      const { data: existingPhones } = await supabaseAdmin
+      // Indexed exact lookup on normalized phone_number (backed by idx_profiles_phone_number_unique)
+      const { data: existingPhone } = await supabaseAdmin
         .from('profiles')
-        .select('id, phone_number')
-        .neq('phone_number', '');
-      if (
-        (existingPhones || []).some(
-          (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
-        )
-      ) {
+        .select('id')
+        .eq('phone_number', normalizedPhone)
+        .limit(1)
+        .maybeSingle();
+      if (existingPhone) {
         throw new HttpError(409, 'Phone number is already registered');
       }
 
+      const { data: existingUsername } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('username', username)
+        .limit(1)
+        .maybeSingle();
+      if (existingUsername) {
+        throw new HttpError(409, 'Username is already taken');
+      }
+
+      const { data: existingEmail } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('email', email)
+        .limit(1)
+        .maybeSingle();
+      if (existingEmail) {
+        throw new HttpError(409, 'Email is already registered');
+      }
+
       if (!providedEmail) {
-        // Test-mode phone registration without paid SMS OTP or disposable email verification
+        // Test-mode phone registration without paid SMS OTP; phone numbers are NOT SMS-verified
         const { data: created, error: adminErr } = await supabaseAdmin.auth.admin.createUser({
           email,
           password: input.password,
@@ -241,6 +283,8 @@ export class DataStore {
           },
         });
         if (adminErr || !created.user) {
+          const dupErr = this.mapDuplicateConstraintError(adminErr);
+          if (dupErr) throw dupErr;
           throw new HttpError(400, adminErr?.message || 'Registration failed');
         }
         const { data: signedIn, error: signInErr } = await supabaseAnon.auth.signInWithPassword({
@@ -250,17 +294,22 @@ export class DataStore {
         if (signInErr || !signedIn.session) {
           throw new HttpError(400, signInErr?.message || 'Unable to create session after registration');
         }
-        const { data: profileRow } = await supabaseAdmin
+        const { data: profileRow, error: profileErr } = await supabaseAdmin
           .from('profiles')
           .select('*')
           .eq('id', created.user.id)
           .single();
+        if (profileErr) {
+          const dupErr = this.mapDuplicateConstraintError(profileErr);
+          if (dupErr) throw dupErr;
+        }
         const user = profileRow ? mapSupabaseProfile(profileRow) : await this.getUserById(created.user.id);
         if (!user) throw new HttpError(500, 'Profile initialization failed');
         return {
           accessToken: signedIn.session.access_token,
           user,
           verificationRequired: false,
+          phoneVerified: false,
         };
       }
 
@@ -277,13 +326,19 @@ export class DataStore {
         },
       });
       if (error || !data.user) {
+        const dupErr = this.mapDuplicateConstraintError(error);
+        if (dupErr) throw dupErr;
         throw new HttpError(400, error?.message || 'Registration failed');
       }
-      const { data: profileRow } = await supabaseAdmin
+      const { data: profileRow, error: profileErr } = await supabaseAdmin
         .from('profiles')
         .select('*')
         .eq('id', data.user.id)
         .single();
+      if (profileErr) {
+        const dupErr = this.mapDuplicateConstraintError(profileErr);
+        if (dupErr) throw dupErr;
+      }
       const user = profileRow
         ? mapSupabaseProfile(profileRow)
         : await this.getUserById(data.user.id);
@@ -292,6 +347,7 @@ export class DataStore {
         accessToken: data.session?.access_token || '',
         user,
         verificationRequired: !data.session,
+        phoneVerified: false,
       };
     }
 
@@ -340,7 +396,7 @@ export class DataStore {
     this.persistLocal();
 
     const accessToken = signSessionToken(record.id, record.email, this.config.jwtSecret);
-    return { accessToken, user: stripPassword(record), verificationRequired: false };
+    return { accessToken, user: stripPassword(record), verificationRequired: false, phoneVerified: false };
   }
 
   async loginUser(identifierRaw: string, password: string): Promise<{ accessToken: string; user: UserProfile }> {
@@ -357,13 +413,12 @@ export class DataStore {
         if (!isValidPhoneNumber(normalizedPhone)) {
           throw new HttpError(401, 'Invalid phone number or password');
         }
-        const { data: profiles } = await supabaseAdmin
+        const { data: matched } = await supabaseAdmin
           .from('profiles')
-          .select('email, phone_number')
-          .neq('phone_number', '');
-        const matched = (profiles || []).find(
-          (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
-        );
+          .select('email')
+          .eq('phone_number', normalizedPhone)
+          .limit(1)
+          .maybeSingle();
         if (!matched?.email) {
           throw new HttpError(401, 'Invalid phone number or password');
         }
@@ -470,16 +525,14 @@ export class DataStore {
           if (!isValidPhoneNumber(normalizedPhone)) {
             throw new HttpError(400, 'Invalid phone number format');
           }
-          const { data: existingPhones } = await supabaseAdmin
+          const { data: existingPhone } = await supabaseAdmin
             .from('profiles')
-            .select('id, phone_number')
+            .select('id')
+            .eq('phone_number', normalizedPhone)
             .neq('id', userId)
-            .neq('phone_number', '');
-          if (
-            (existingPhones || []).some(
-              (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
-            )
-          ) {
+            .limit(1)
+            .maybeSingle();
+          if (existingPhone) {
             throw new HttpError(409, 'Phone number is already registered');
           }
         }
@@ -511,7 +564,11 @@ export class DataStore {
         .eq('id', userId)
         .select('*')
         .single();
-      if (error || !data) throw new HttpError(400, error?.message || 'Unable to update profile');
+      if (error || !data) {
+        const dupErr = this.mapDuplicateConstraintError(error);
+        if (dupErr) throw dupErr;
+        throw new HttpError(400, error?.message || 'Unable to update profile');
+      }
       return mapSupabaseProfile(data);
     }
 
@@ -656,26 +713,28 @@ export class DataStore {
 
     if (this.config.useSupabase) {
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
-      const { data } = await supabaseAdmin
+      // Indexed exact lookup on normalized phone_number (never scans full profiles table)
+      const { data: row } = await supabaseAdmin
         .from('profiles')
         .select('*')
+        .eq('phone_number', normalizedPhone)
         .neq('id', requesterId)
-        .neq('phone_number', '');
+        .limit(1)
+        .maybeSingle();
 
-      for (const row of data || []) {
-        if (normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone) {
-          const profile = mapSupabaseProfile(row);
-          if (await this.isBlockedBetween(requesterId, profile.id)) {
-            return { user: null, registered: false, normalizedPhone };
-          }
-          return {
-            user: this.sanitizePeerProfile(profile, requesterId),
-            registered: true,
-            normalizedPhone,
-          };
-        }
+      if (!row) {
+        return { user: null, registered: false, normalizedPhone };
       }
-      return { user: null, registered: false, normalizedPhone };
+
+      const profile = mapSupabaseProfile(row);
+      if (await this.isBlockedBetween(requesterId, profile.id)) {
+        return { user: null, registered: false, normalizedPhone };
+      }
+      return {
+        user: this.sanitizePeerProfile(profile, requesterId),
+        registered: true,
+        normalizedPhone,
+      };
     }
 
     for (const user of this.db.users) {

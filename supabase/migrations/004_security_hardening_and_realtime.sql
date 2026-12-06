@@ -33,6 +33,7 @@ CREATE OR REPLACE FUNCTION public.safe_uuid_prefix(object_name TEXT)
 RETURNS UUID
 LANGUAGE plpgsql
 IMMUTABLE
+SET search_path = public, storage
 AS $$
 DECLARE
   first_seg TEXT;
@@ -61,9 +62,12 @@ BEGIN
   END IF;
 
   IF TG_OP = 'UPDATE' THEN
-    -- Users may update their own archive/mute flags, NEVER their own role
+    -- Users may update their own archive/mute flags, NEVER their own role or membership keys
     IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
       RAISE EXCEPTION 'Cannot reassign conversation membership user_id';
+    END IF;
+    IF NEW.conversation_id IS DISTINCT FROM OLD.conversation_id THEN
+      RAISE EXCEPTION 'Cannot move conversation membership across conversations';
     END IF;
 
     IF NEW.role IS DISTINCT FROM OLD.role THEN
@@ -125,10 +129,14 @@ CREATE POLICY "Authorized creators or group admins can add members"
          OR (ub.blocker_id = user_id AND ub.blocked_id = auth.uid())
     )
     AND (
-      -- Group admins adding a new regular member
+      -- Group admins adding a new regular member to a group conversation
       (
         public.is_conversation_admin(conversation_id, auth.uid())
         AND role = 'member'
+        AND EXISTS (
+          SELECT 1 FROM public.conversations c
+          WHERE c.id = conversation_id AND c.type = 'group'
+        )
       )
       OR
       -- Conversation creator adding initial members
@@ -223,6 +231,10 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
+  IF invite IS NULL OR btrim(invite) = '' THEN
+    RAISE EXCEPTION 'Invalid group invite link';
+  END IF;
+
   SELECT id INTO target_conv_id
   FROM public.conversations
   WHERE type = 'group' AND invite_code = invite
@@ -230,6 +242,14 @@ BEGIN
 
   IF target_conv_id IS NULL THEN
     RAISE EXCEPTION 'Invalid group invite link';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.conversation_members cm
+    WHERE cm.conversation_id = target_conv_id
+      AND public.is_blocked_between(auth.uid(), cm.user_id)
+  ) THEN
+    RAISE EXCEPTION 'Cannot join this group due to block settings';
   END IF;
 
   INSERT INTO public.conversation_members (conversation_id, user_id, role)

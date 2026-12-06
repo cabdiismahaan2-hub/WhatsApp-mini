@@ -6,7 +6,7 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 - `GET /api/health` — Returns service status and active persistence mode (`supabase` or `local-persistent`).
 
 ## Authentication
-- `POST /api/auth/register` — Register user (`phoneNumber` required in international E.164 format, normalized & unique; `password`, `fullName`; optional `email`, `username`, `language`). Test-mode password auth (no paid SMS OTP).
+- `POST /api/auth/register` — Register user (`phoneNumber` required in international E.164 format, normalized & unique; `password`, `fullName`; optional `email`, `username`, `language`). Test-mode password auth: phone numbers are **not verified by SMS** (`phoneVerified: false`, no paid SMS OTP).
 - `POST /api/auth/login` — Authenticate using `identifier` (`phoneNumber` or `email`) and `password` to receive a session access token.
 - `POST /api/auth/forgot-password` — Trigger password recovery email.
 - `POST /api/auth/logout` — Mark user offline.
