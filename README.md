@@ -44,3 +44,10 @@ A full-stack, cross-platform community messaging application built with **React 
    ```
 
 See [`docs/DEPLOYMENT_RAILWAY_SUPABASE_EAS.md`](docs/DEPLOYMENT_RAILWAY_SUPABASE_EAS.md) for Supabase migration, Railway backend deployment, and Expo EAS Android/iOS build steps.
+
+
+## Android test APK (GitHub Actions)
+
+Every push to `main` that changes `apps/mobile/**` starts the **Build Android APK** workflow. You can also start it manually from the GitHub **Actions** tab. When the run succeeds, open the run and download the `isku-xidhka-bulshada-android-apk` artifact.
+
+The workflow embeds the production Railway API and Supabase project URL. To enable Supabase-backed mobile features, add the Supabase publishable key as a repository Actions variable named `EXPO_PUBLIC_SUPABASE_ANON_KEY` (Settings → Secrets and variables → Actions → Variables). Never add the Supabase secret/service-role key to the mobile app or GitHub Actions variables.
