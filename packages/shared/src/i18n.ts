@@ -114,6 +114,18 @@ export interface TranslationStrings {
   forwarded: string;
   replyingTo: string;
   leaveGroup: string;
+  phoneOrEmail: string;
+  searchByPhone: string;
+  phoneSearchPlaceholder: string;
+  phoneNotRegistered: string;
+  enterPhoneToSearch: string;
+  startChat: string;
+  invalidPhone: string;
+  testPhoneAuthNote: string;
+  sending: string;
+  sent: string;
+  delivered: string;
+  read: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
@@ -231,6 +243,18 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     forwarded: 'La soo gudbiyay',
     replyingTo: 'Jawaab u ah',
     leaveGroup: 'Ka bax kooxda',
+    phoneOrEmail: 'Lambarka taleefanka ama iimaylka',
+    searchByPhone: 'Raadi lambar taleefan',
+    phoneSearchPlaceholder: 'Geli lambarka taleefanka (tusaale +252615000001)',
+    phoneNotRegistered: 'Lambarkan taleefanka lagama diiwaangelin app-ka.',
+    enterPhoneToSearch: 'Geli lambarka taleefanka si aad u hesho qof diiwaangashan.',
+    startChat: 'Bilow Sheeko',
+    invalidPhone: 'Fadlan geli lambar caalami ah oo sax ah (tusaale +252615000001).',
+    testPhoneAuthNote: 'Habka tijaabada: diiwaangelinta lambarku waxay adeegsataa erayga sirta ah (SMS OTP looma baahna).',
+    sending: 'Waa la dirayaa...',
+    sent: 'La diray',
+    delivered: 'La gaarsiiyay',
+    read: 'La akhriyay',
   },
   en: {
     appName: 'Isku Xidhka Bulshada',
@@ -346,6 +370,18 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     forwarded: 'Forwarded',
     replyingTo: 'Replying to',
     leaveGroup: 'Leave Group',
+    phoneOrEmail: 'Phone number or email',
+    searchByPhone: 'Find by phone number',
+    phoneSearchPlaceholder: 'Enter phone number (e.g. +252615000001)',
+    phoneNotRegistered: 'This phone number is not registered.',
+    enterPhoneToSearch: 'Enter a phone number to find a registered user.',
+    startChat: 'Start Chat',
+    invalidPhone: 'Enter a valid international phone number (e.g. +252615000001).',
+    testPhoneAuthNote: 'Test mode: phone registration uses a password without paid SMS OTP.',
+    sending: 'Sending...',
+    sent: 'Sent',
+    delivered: 'Delivered',
+    read: 'Read',
   },
   ar: {
     appName: 'Isku Xidhka Bulshada',
@@ -461,6 +497,18 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     forwarded: 'محوّلة',
     replyingTo: 'رد على',
     leaveGroup: 'مغادرة المجموعة',
+    phoneOrEmail: 'رقم الهاتف أو البريد الإلكتروني',
+    searchByPhone: 'البحث برقم الهاتف',
+    phoneSearchPlaceholder: 'أدخل رقم الهاتف (مثال: +252615000001)',
+    phoneNotRegistered: 'رقم الهاتف هذا غير مسجل.',
+    enterPhoneToSearch: 'أدخل رقم الهاتف للعثور على مستخدم مسجل.',
+    startChat: 'بدء المحادثة',
+    invalidPhone: 'أدخل رقم هاتف دولي صحيح (مثال: +252615000001).',
+    testPhoneAuthNote: 'وضع الاختبار: التسجيل برقم الهاتف يستخدم كلمة المرور دون رسائل SMS.',
+    sending: 'جارٍ الإرسال...',
+    sent: 'تم الإرسال',
+    delivered: 'تم التوصيل',
+    read: 'تمت القراءة',
   },
 };
 

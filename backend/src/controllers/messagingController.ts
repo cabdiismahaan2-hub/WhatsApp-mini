@@ -92,9 +92,10 @@ export class MessagingController {
   sendMessage = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       const sender = req.authUser!;
-      const message = await this.store.sendMessage({
+      const { message: createdMessage, deduplicated } = await this.store.sendMessageWithStatus({
         senderId: sender.id,
         conversationId: req.body.conversationId,
+        clientMessageId: req.body.clientMessageId,
         type: req.body.type,
         content: req.body.content,
         replyToMessageId: req.body.replyToMessageId,
@@ -102,8 +103,35 @@ export class MessagingController {
         attachments: req.body.attachments,
       });
 
+      if (deduplicated) {
+        res.status(200).json({ message: createdMessage, deduplicated: true });
+        return;
+      }
+
+      let message = createdMessage;
       const conversation = await this.store.getConversationDetails(req.body.conversationId, sender.id);
+
+      // Immediately mark delivered for any recipients with an active Socket.IO connection
+      let deliveryUpdated = false;
+      if (conversation?.members) {
+        for (const m of conversation.members) {
+          if (m.userId === sender.id) continue;
+          if (this.realtime.isUserConnected(m.userId)) {
+            message = await this.store.updateReceipt(message.id, m.userId, 'delivered');
+            deliveryUpdated = true;
+          }
+        }
+      }
+
       this.realtime.emitToConversation(req.body.conversationId, 'message:new', { message });
+
+      if (deliveryUpdated) {
+        this.realtime.emitToConversation(req.body.conversationId, 'message:receipt', {
+          messageId: message.id,
+          conversationId: message.conversationId,
+          receipts: message.receipts,
+        });
+      }
 
       if (conversation?.members) {
         for (const m of conversation.members) {

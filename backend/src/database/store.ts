@@ -25,6 +25,7 @@ import type {
   UserProfile,
   UserStatus,
 } from '../../../packages/shared/src/types.ts';
+import { extractPhoneDigits, isValidPhoneNumber, normalizePhoneNumber } from '../../../packages/shared/src/phone.ts';
 import type { AppConfig } from '../configuration/env.ts';
 import { getSupabaseAdmin, getSupabaseAnon } from '../configuration/supabase.ts';
 import { HttpError } from '../middleware/errorHandler.ts';
@@ -125,6 +126,17 @@ export class DataStore {
         const raw = fs.readFileSync(this.config.dataFilePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LocalDatabaseSnapshot>;
         this.db = { ...emptySnapshot(), ...parsed };
+        // Clear any stale online flags left over from a previous server process
+        let changed = false;
+        for (const u of this.db.users) {
+          if (u.isOnline) {
+            u.isOnline = false;
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.persistLocal();
+        }
       } else {
         fs.mkdirSync(path.dirname(this.config.dataFilePath), { recursive: true });
         this.persistLocal();
@@ -133,6 +145,24 @@ export class DataStore {
     } catch {
       this.db = emptySnapshot();
     }
+  }
+
+  async resetAllOnlineStatuses(): Promise<void> {
+    if (this.config.useSupabase) {
+      const supabaseAdmin = getSupabaseAdmin(this.config);
+      if (supabaseAdmin) {
+        await supabaseAdmin.from('profiles').update({ is_online: false }).eq('is_online', true);
+      }
+      return;
+    }
+    let changed = false;
+    for (const u of this.db.users) {
+      if (u.isOnline) {
+        u.isOnline = false;
+        changed = true;
+      }
+    }
+    if (changed) this.persistLocal();
   }
 
   private persistLocal(): void {
@@ -144,20 +174,96 @@ export class DataStore {
   // --------------------------------------------------------------------------
   // AUTHENTICATION & PROFILES
   // --------------------------------------------------------------------------
+  private deriveUsername(fullName: string, normalizedPhone: string, preferred?: string): string {
+    const cleanPreferred = (preferred || '').trim().toLowerCase();
+    if (cleanPreferred && cleanPreferred.length >= 3) {
+      return cleanPreferred;
+    }
+    const base = fullName
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 18);
+    const digits = extractPhoneDigits(normalizedPhone).slice(-4) || crypto.randomBytes(2).toString('hex');
+    const candidate = `${base || 'user'}_${digits}`.slice(0, 32);
+    if (!this.db.users.some((u) => u.username.toLowerCase() === candidate)) {
+      return candidate;
+    }
+    return `${(base || 'user').slice(0, 14)}_${crypto.randomBytes(3).toString('hex')}`;
+  }
+
   async registerUser(input: {
-    email: string;
+    email?: string;
     password: string;
-    username: string;
+    username?: string;
     fullName: string;
-    phoneNumber?: string;
+    phoneNumber: string;
     language?: SupportedLanguage;
   }): Promise<{ accessToken: string; user: UserProfile; verificationRequired: boolean }> {
-    const email = input.email.toLowerCase();
-    const username = input.username.toLowerCase();
+    const normalizedPhone = normalizePhoneNumber(input.phoneNumber);
+    if (!isValidPhoneNumber(normalizedPhone)) {
+      throw new HttpError(400, 'Invalid phone number format. Use international format such as +252615000001');
+    }
+
+    const providedEmail = (input.email || '').trim().toLowerCase();
+    const digitsOnly = extractPhoneDigits(normalizedPhone);
+    const email = providedEmail || `phone_${digitsOnly}@phone.iskuxidhka.local`;
+    const username = this.deriveUsername(input.fullName, normalizedPhone, input.username);
 
     if (this.config.useSupabase) {
       const supabaseAnon = getSupabaseAnon(this.config)!;
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
+
+      // Enforce duplicate normalized phone prevention before creating auth user
+      const { data: existingPhones } = await supabaseAdmin
+        .from('profiles')
+        .select('id, phone_number')
+        .neq('phone_number', '');
+      if (
+        (existingPhones || []).some(
+          (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
+        )
+      ) {
+        throw new HttpError(409, 'Phone number is already registered');
+      }
+
+      if (!providedEmail) {
+        // Test-mode phone registration without paid SMS OTP or disposable email verification
+        const { data: created, error: adminErr } = await supabaseAdmin.auth.admin.createUser({
+          email,
+          password: input.password,
+          email_confirm: true,
+          user_metadata: {
+            username,
+            full_name: input.fullName,
+            phone_number: normalizedPhone,
+            language: input.language || 'so',
+          },
+        });
+        if (adminErr || !created.user) {
+          throw new HttpError(400, adminErr?.message || 'Registration failed');
+        }
+        const { data: signedIn, error: signInErr } = await supabaseAnon.auth.signInWithPassword({
+          email,
+          password: input.password,
+        });
+        if (signInErr || !signedIn.session) {
+          throw new HttpError(400, signInErr?.message || 'Unable to create session after registration');
+        }
+        const { data: profileRow } = await supabaseAdmin
+          .from('profiles')
+          .select('*')
+          .eq('id', created.user.id)
+          .single();
+        const user = profileRow ? mapSupabaseProfile(profileRow) : await this.getUserById(created.user.id);
+        if (!user) throw new HttpError(500, 'Profile initialization failed');
+        return {
+          accessToken: signedIn.session.access_token,
+          user,
+          verificationRequired: false,
+        };
+      }
+
       const { data, error } = await supabaseAnon.auth.signUp({
         email,
         password: input.password,
@@ -165,7 +271,7 @@ export class DataStore {
           data: {
             username,
             full_name: input.fullName,
-            phone_number: input.phoneNumber || '',
+            phone_number: normalizedPhone,
             language: input.language || 'so',
           },
         },
@@ -189,6 +295,9 @@ export class DataStore {
       };
     }
 
+    if (this.db.users.some((u) => normalizePhoneNumber(u.phoneNumber) === normalizedPhone)) {
+      throw new HttpError(409, 'Phone number is already registered');
+    }
     if (this.db.users.some((u) => u.email.toLowerCase() === email)) {
       throw new HttpError(409, 'Email is already registered');
     }
@@ -202,13 +311,13 @@ export class DataStore {
       email,
       username,
       fullName: input.fullName,
-      phoneNumber: input.phoneNumber || '',
+      phoneNumber: normalizedPhone,
       avatarUrl: null,
       bio: 'Waxaan isticmaalaa Isku Xidhka Bulshada.',
       language: input.language || 'so',
-      isOnline: true,
+      isOnline: false,
       lastSeenAt: now,
-      emailVerified: true,
+      emailVerified: Boolean(providedEmail),
       privacy: {
         lastSeenVisibility: 'everyone',
         profilePhotoVisibility: 'everyone',
@@ -234,27 +343,52 @@ export class DataStore {
     return { accessToken, user: stripPassword(record), verificationRequired: false };
   }
 
-  async loginUser(emailRaw: string, password: string): Promise<{ accessToken: string; user: UserProfile }> {
-    const email = emailRaw.toLowerCase();
+  async loginUser(identifierRaw: string, password: string): Promise<{ accessToken: string; user: UserProfile }> {
+    const trimmed = identifierRaw.trim();
+    const isEmail = trimmed.includes('@');
+    const normalizedPhone = isEmail ? '' : normalizePhoneNumber(trimmed);
 
     if (this.config.useSupabase) {
       const supabaseAnon = getSupabaseAnon(this.config)!;
-      const { data, error } = await supabaseAnon.auth.signInWithPassword({ email, password });
+      const supabaseAdmin = getSupabaseAdmin(this.config)!;
+
+      let resolvedEmail = trimmed.toLowerCase();
+      if (!isEmail) {
+        if (!isValidPhoneNumber(normalizedPhone)) {
+          throw new HttpError(401, 'Invalid phone number or password');
+        }
+        const { data: profiles } = await supabaseAdmin
+          .from('profiles')
+          .select('email, phone_number')
+          .neq('phone_number', '');
+        const matched = (profiles || []).find(
+          (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
+        );
+        if (!matched?.email) {
+          throw new HttpError(401, 'Invalid phone number or password');
+        }
+        resolvedEmail = String(matched.email).toLowerCase();
+      }
+
+      const { data, error } = await supabaseAnon.auth.signInWithPassword({ email: resolvedEmail, password });
       if (error || !data.session || !data.user) {
-        throw new HttpError(401, error?.message || 'Invalid email or password');
+        throw new HttpError(401, error?.message || 'Invalid credentials');
       }
       const user = await this.getUserById(data.user.id);
       if (!user) throw new HttpError(404, 'User profile not found');
-      await this.setOnlineStatus(user.id, true);
-      return { accessToken: data.session.access_token, user: { ...user, isOnline: true } };
+      return { accessToken: data.session.access_token, user };
     }
 
-    const found = this.db.users.find((u) => u.email.toLowerCase() === email);
+    const found = isEmail
+      ? this.db.users.find((u) => u.email.toLowerCase() === trimmed.toLowerCase())
+      : this.db.users.find(
+          (u) => normalizedPhone && normalizePhoneNumber(u.phoneNumber) === normalizedPhone,
+        );
+
     if (!found || !verifyPassword(password, found.passwordHash)) {
-      throw new HttpError(401, 'Invalid email or password');
+      throw new HttpError(401, 'Invalid phone number, email, or password');
     }
 
-    found.isOnline = true;
     found.lastSeenAt = new Date().toISOString();
     found.updatedAt = found.lastSeenAt;
     this.persistLocal();
@@ -330,7 +464,27 @@ export class DataStore {
       const dbPatch: Record<string, unknown> = {};
       if (patch.fullName !== undefined) dbPatch.full_name = patch.fullName;
       if (patch.username !== undefined) dbPatch.username = patch.username.toLowerCase();
-      if (patch.phoneNumber !== undefined) dbPatch.phone_number = patch.phoneNumber;
+      if (patch.phoneNumber !== undefined) {
+        const normalizedPhone = patch.phoneNumber ? normalizePhoneNumber(patch.phoneNumber) : '';
+        if (normalizedPhone) {
+          if (!isValidPhoneNumber(normalizedPhone)) {
+            throw new HttpError(400, 'Invalid phone number format');
+          }
+          const { data: existingPhones } = await supabaseAdmin
+            .from('profiles')
+            .select('id, phone_number')
+            .neq('id', userId)
+            .neq('phone_number', '');
+          if (
+            (existingPhones || []).some(
+              (row) => normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone,
+            )
+          ) {
+            throw new HttpError(409, 'Phone number is already registered');
+          }
+        }
+        dbPatch.phone_number = normalizedPhone;
+      }
       if (patch.bio !== undefined) dbPatch.bio = patch.bio;
       if (patch.avatarUrl !== undefined) dbPatch.avatar_url = patch.avatarUrl;
       if (patch.language !== undefined) dbPatch.language = patch.language;
@@ -372,8 +526,21 @@ export class DataStore {
       user.username = patch.username.toLowerCase();
     }
 
+    if (patch.phoneNumber !== undefined) {
+      const normalizedPhone = patch.phoneNumber ? normalizePhoneNumber(patch.phoneNumber) : '';
+      if (normalizedPhone) {
+        if (!isValidPhoneNumber(normalizedPhone)) {
+          throw new HttpError(400, 'Invalid phone number format');
+        }
+        const phoneTaken = this.db.users.some(
+          (u) => u.id !== userId && normalizePhoneNumber(u.phoneNumber) === normalizedPhone,
+        );
+        if (phoneTaken) throw new HttpError(409, 'Phone number is already registered');
+      }
+      user.phoneNumber = normalizedPhone;
+    }
+
     if (patch.fullName !== undefined) user.fullName = patch.fullName;
-    if (patch.phoneNumber !== undefined) user.phoneNumber = patch.phoneNumber;
     if (patch.bio !== undefined) user.bio = patch.bio;
     if (patch.avatarUrl !== undefined) user.avatarUrl = patch.avatarUrl;
     if (patch.language !== undefined) user.language = patch.language;
@@ -423,13 +590,31 @@ export class DataStore {
 
   async searchUsers(requesterId: string, query: string): Promise<UserProfile[]> {
     const q = query.trim().toLowerCase();
+    // Never dump the entire user directory on an empty query
+    if (!q) return [];
+
+    const normalizedQ = normalizePhoneNumber(q);
+    const digitsQ = extractPhoneDigits(q);
+    const allowPhoneMatch = digitsQ.length >= 6;
+    const allowNameMatch = q.length >= 2;
+    if (!allowPhoneMatch && !allowNameMatch) return [];
+
     if (this.config.useSupabase) {
       const supabaseAdmin = getSupabaseAdmin(this.config)!;
-      let req = supabaseAdmin.from('profiles').select('*').neq('id', requesterId).limit(50);
-      if (q) {
-        req = req.or(`username.ilike.%${q}%,full_name.ilike.%${q}%,phone_number.ilike.%${q}%`);
+      const filters: string[] = [];
+      if (allowNameMatch) {
+        filters.push(`username.ilike.%${q}%`, `full_name.ilike.%${q}%`);
       }
-      const { data } = await req;
+      if (allowPhoneMatch) {
+        filters.push(`phone_number.eq.${normalizedQ}`, `phone_number.ilike.%${digitsQ}`);
+      }
+      const { data } = await supabaseAdmin
+        .from('profiles')
+        .select('*')
+        .neq('id', requesterId)
+        .or(filters.join(','))
+        .limit(15);
+
       const results: UserProfile[] = [];
       for (const row of data || []) {
         const profile = mapSupabaseProfile(row);
@@ -444,16 +629,69 @@ export class DataStore {
     for (const user of this.db.users) {
       if (user.id === requesterId) continue;
       if (await this.isBlockedBetween(requesterId, user.id)) continue;
-      if (
-        !q ||
-        user.username.toLowerCase().includes(q) ||
-        user.fullName.toLowerCase().includes(q) ||
-        user.phoneNumber.toLowerCase().includes(q)
-      ) {
+      const userPhoneNorm = normalizePhoneNumber(user.phoneNumber);
+      const userDigits = extractPhoneDigits(user.phoneNumber);
+      const phoneMatches =
+        allowPhoneMatch &&
+        ((normalizedQ && userPhoneNorm === normalizedQ) || userDigits.endsWith(digitsQ));
+      const nameMatches =
+        allowNameMatch &&
+        (user.username.toLowerCase().includes(q) || user.fullName.toLowerCase().includes(q));
+
+      if (phoneMatches || nameMatches) {
         matches.push(this.sanitizePeerProfile(stripPassword(user), requesterId));
       }
     }
-    return matches.slice(0, 50);
+    return matches.slice(0, 15);
+  }
+
+  async findUserByPhone(
+    requesterId: string,
+    phoneRaw: string,
+  ): Promise<{ user: UserProfile | null; registered: boolean; normalizedPhone: string }> {
+    const normalizedPhone = normalizePhoneNumber(phoneRaw);
+    if (!isValidPhoneNumber(normalizedPhone)) {
+      return { user: null, registered: false, normalizedPhone };
+    }
+
+    if (this.config.useSupabase) {
+      const supabaseAdmin = getSupabaseAdmin(this.config)!;
+      const { data } = await supabaseAdmin
+        .from('profiles')
+        .select('*')
+        .neq('id', requesterId)
+        .neq('phone_number', '');
+
+      for (const row of data || []) {
+        if (normalizePhoneNumber(String(row.phone_number || '')) === normalizedPhone) {
+          const profile = mapSupabaseProfile(row);
+          if (await this.isBlockedBetween(requesterId, profile.id)) {
+            return { user: null, registered: false, normalizedPhone };
+          }
+          return {
+            user: this.sanitizePeerProfile(profile, requesterId),
+            registered: true,
+            normalizedPhone,
+          };
+        }
+      }
+      return { user: null, registered: false, normalizedPhone };
+    }
+
+    for (const user of this.db.users) {
+      if (user.id === requesterId) continue;
+      if (normalizePhoneNumber(user.phoneNumber) === normalizedPhone) {
+        if (await this.isBlockedBetween(requesterId, user.id)) {
+          return { user: null, registered: false, normalizedPhone };
+        }
+        return {
+          user: this.sanitizePeerProfile(stripPassword(user), requesterId),
+          registered: true,
+          normalizedPhone,
+        };
+      }
+    }
+    return { user: null, registered: false, normalizedPhone };
   }
 
   private sanitizePeerProfile(profile: UserProfile, viewerId: string): UserProfile {
@@ -1228,6 +1466,7 @@ export class DataStore {
 
     return {
       id: msgId,
+      clientMessageId: (row.client_message_id as string | null) ?? null,
       conversationId: String(row.conversation_id),
       senderId: String(row.sender_id),
       type: row.type as MessageType,
@@ -1287,9 +1526,10 @@ export class DataStore {
     };
   }
 
-  async sendMessage(input: {
+  async sendMessageWithStatus(input: {
     senderId: string;
     conversationId: string;
+    clientMessageId?: string | null;
     type: MessageType;
     content: string;
     replyToMessageId?: string | null;
@@ -1304,7 +1544,7 @@ export class DataStore {
       width?: number | null;
       height?: number | null;
     }>;
-  }): Promise<Message> {
+  }): Promise<{ message: Message; deduplicated: boolean }> {
     const conv = await this.getConversationDetails(input.conversationId, input.senderId);
     if (!conv) throw new HttpError(403, 'You are not a member of this conversation');
 
@@ -1319,6 +1559,39 @@ export class DataStore {
       const membership = await this.getMembership(input.conversationId, input.senderId);
       if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
         throw new HttpError(403, 'Only group administrators can send messages in this group');
+      }
+    }
+
+    // Idempotent duplicate protection using clientMessageId
+    if (input.clientMessageId) {
+      if (this.config.useSupabase) {
+        const supabaseAdmin = getSupabaseAdmin(this.config)!;
+        const { data: existingRow } = await supabaseAdmin
+          .from('messages')
+          .select('*')
+          .eq('conversation_id', input.conversationId)
+          .eq('sender_id', input.senderId)
+          .eq('client_message_id', input.clientMessageId)
+          .maybeSingle();
+        if (existingRow) {
+          return {
+            message: await this.hydrateSupabaseMessage(existingRow, input.senderId),
+            deduplicated: true,
+          };
+        }
+      } else {
+        const existingLocal = this.db.messages.find(
+          (m) =>
+            m.conversationId === input.conversationId &&
+            m.senderId === input.senderId &&
+            m.clientMessageId === input.clientMessageId,
+        );
+        if (existingLocal) {
+          return {
+            message: await this.hydrateMessage(existingLocal, input.senderId),
+            deduplicated: true,
+          };
+        }
       }
     }
 
@@ -1391,6 +1664,7 @@ export class DataStore {
           id: messageId,
           conversation_id: input.conversationId,
           sender_id: input.senderId,
+          client_message_id: input.clientMessageId ?? null,
           type: input.type,
           content: input.content,
           reply_to_message_id: input.replyToMessageId ?? null,
@@ -1427,11 +1701,15 @@ export class DataStore {
           })),
         );
       }
-      return this.hydrateSupabaseMessage(msgRow, input.senderId);
+      return {
+        message: await this.hydrateSupabaseMessage(msgRow, input.senderId),
+        deduplicated: false,
+      };
     }
 
     const msg: Message = {
       id: messageId,
+      clientMessageId: input.clientMessageId ?? null,
       conversationId: input.conversationId,
       senderId: input.senderId,
       type: input.type,
@@ -1481,7 +1759,33 @@ export class DataStore {
     if (storedConv) storedConv.updatedAt = now;
     this.persistLocal();
 
-    return this.hydrateMessage(msg, input.senderId);
+    return {
+      message: await this.hydrateMessage(msg, input.senderId),
+      deduplicated: false,
+    };
+  }
+
+  async sendMessage(input: {
+    senderId: string;
+    conversationId: string;
+    clientMessageId?: string | null;
+    type: MessageType;
+    content: string;
+    replyToMessageId?: string | null;
+    forwardedFromMessageId?: string | null;
+    attachments?: Array<{
+      bucket: string;
+      storagePath: string;
+      fileName: string;
+      mimeType: string;
+      fileSize: number;
+      durationSeconds?: number | null;
+      width?: number | null;
+      height?: number | null;
+    }>;
+  }): Promise<Message> {
+    const res = await this.sendMessageWithStatus(input);
+    return res.message;
   }
 
   async editMessage(messageId: string, userId: string, content: string): Promise<Message> {
@@ -1646,6 +1950,78 @@ export class DataStore {
     }
     this.persistLocal();
     return this.hydrateMessage(msg, userId);
+  }
+
+  async markPendingMessagesDelivered(
+    userId: string,
+  ): Promise<Array<{ messageId: string; conversationId: string; receipts: MessageReceipt[] }>> {
+    const now = new Date().toISOString();
+    const updatedMessages: Array<{ messageId: string; conversationId: string; receipts: MessageReceipt[] }> = [];
+
+    if (this.config.useSupabase) {
+      const supabaseAdmin = getSupabaseAdmin(this.config)!;
+      const { data: pendingReceipts } = await supabaseAdmin
+        .from('message_receipts')
+        .select('id, message_id')
+        .eq('user_id', userId)
+        .eq('status', 'sent');
+
+      if (!pendingReceipts || pendingReceipts.length === 0) return [];
+      const receiptIds = pendingReceipts.map((r) => r.id);
+      const messageIds = Array.from(new Set(pendingReceipts.map((r) => r.message_id)));
+
+      await supabaseAdmin
+        .from('message_receipts')
+        .update({ status: 'delivered', updated_at: now })
+        .in('id', receiptIds);
+
+      for (const msgId of messageIds) {
+        const { data: msgRow } = await supabaseAdmin
+          .from('messages')
+          .select('id, conversation_id')
+          .eq('id', msgId)
+          .maybeSingle();
+        if (!msgRow) continue;
+        const { data: receipts } = await supabaseAdmin
+          .from('message_receipts')
+          .select('*')
+          .eq('message_id', msgId);
+        updatedMessages.push({
+          messageId: msgId,
+          conversationId: msgRow.conversation_id,
+          receipts: (receipts || []).map((r) => ({
+            id: r.id,
+            messageId: r.message_id,
+            userId: r.user_id,
+            status: r.status as ReceiptStatus,
+            updatedAt: r.updated_at,
+          })),
+        });
+      }
+      return updatedMessages;
+    }
+
+    const pending = this.db.receipts.filter((r) => r.userId === userId && r.status === 'sent');
+    if (pending.length === 0) return [];
+
+    const affectedMsgIds = new Set<string>();
+    for (const receipt of pending) {
+      receipt.status = 'delivered';
+      receipt.updatedAt = now;
+      affectedMsgIds.add(receipt.messageId);
+    }
+    this.persistLocal();
+
+    for (const msgId of affectedMsgIds) {
+      const msg = this.db.messages.find((m) => m.id === msgId);
+      if (!msg) continue;
+      updatedMessages.push({
+        messageId: msg.id,
+        conversationId: msg.conversationId,
+        receipts: this.db.receipts.filter((r) => r.messageId === msg.id),
+      });
+    }
+    return updatedMessages;
   }
 
   async searchMessages(userId: string, query: string): Promise<Message[]> {

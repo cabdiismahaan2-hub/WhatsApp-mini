@@ -8,7 +8,7 @@ import { apiRequest } from '../../src/lib/api';
 export default function LoginScreen() {
   const router = useRouter();
   const { t, loginWithToken, isDark } = useApp();
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -19,7 +19,7 @@ export default function LoginScreen() {
     try {
       const res = await apiRequest<{ accessToken: string; user: UserProfile }>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ identifier: identifier.trim(), password }),
       });
       await loginWithToken(res.accessToken, res.user);
       router.replace('/(tabs)/chats');
@@ -38,12 +38,12 @@ export default function LoginScreen() {
       <View style={styles.form}>
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
-          placeholder={t.email}
+          placeholder={t.phoneOrEmail}
           placeholderTextColor="#94A3B8"
           autoCapitalize="none"
-          keyboardType="email-address"
-          value={email}
-          onChangeText={setEmail}
+          keyboardType="default"
+          value={identifier}
+          onChangeText={setIdentifier}
         />
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}

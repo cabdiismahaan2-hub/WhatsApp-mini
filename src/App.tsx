@@ -45,6 +45,7 @@ function MainMessengerShell() {
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [discoverUsers, setDiscoverUsers] = useState<UserProfile[]>([]);
+  const [modalQuery, setModalQuery] = useState('');
   const [groupTitle, setGroupTitle] = useState('');
   const [groupDesc, setGroupDesc] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -109,27 +110,54 @@ function MainMessengerShell() {
     return <AuthFlow />;
   }
 
-  const openNewChat = async () => {
-    setModalError('');
-    setShowNewChatModal(true);
+  const getKnownPeers = (): UserProfile[] => {
+    const map = new Map<string, UserProfile>();
+    for (const conv of conversations) {
+      for (const m of conv.members || []) {
+        if (m.userId !== user.id && m.profile && !map.has(m.userId)) {
+          map.set(m.userId, m.profile);
+        }
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const searchModalUsers = async (rawQuery: string) => {
+    setModalQuery(rawQuery);
+    const trimmed = rawQuery.trim();
+    if (!trimmed) {
+      setDiscoverUsers(getKnownPeers());
+      return;
+    }
     try {
-      const res = await webApi<{ users: UserProfile[] }>('/users/search');
-      setDiscoverUsers(res.users);
+      const digits = trimmed.replace(/\D/g, '');
+      if (digits.length >= 7 && !/[a-zA-Z]/.test(trimmed)) {
+        const res = await webApi<{ user: UserProfile | null; registered: boolean }>(
+          `/users/search-by-phone?phone=${encodeURIComponent(trimmed)}`,
+        );
+        setDiscoverUsers(res.user ? [res.user] : []);
+      } else {
+        const res = await webApi<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(trimmed)}`);
+        setDiscoverUsers(res.users);
+      }
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Unable to load users');
+      setModalError(err instanceof Error ? err.message : 'Unable to search users');
     }
   };
 
-  const openCreateGroup = async () => {
+  const openNewChat = () => {
     setModalError('');
+    setModalQuery('');
+    setDiscoverUsers(getKnownPeers());
+    setShowNewChatModal(true);
+  };
+
+  const openCreateGroup = () => {
+    setModalError('');
+    setModalQuery('');
+    setDiscoverUsers(getKnownPeers());
     setShowNewChatModal(false);
     setShowCreateGroupModal(true);
-    try {
-      const res = await webApi<{ users: UserProfile[] }>('/users/search');
-      setDiscoverUsers(res.users);
-    } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Unable to load users');
-    }
   };
 
   const handleStartCall = async (peerId: string, type: 'voice' | 'video', conversationId?: string) => {
@@ -384,8 +412,11 @@ function MainMessengerShell() {
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                     }`}
                   >
-                    <div className="w-12 h-12 rounded-full bg-[#0B6E4F] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    <div className="relative w-12 h-12 rounded-full bg-[#0B6E4F] text-white font-bold text-sm flex items-center justify-center shrink-0">
                       {title.slice(0, 2).toUpperCase()}
+                      {conv.type === 'direct' && peer?.profile?.isOnline ? (
+                        <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white dark:border-slate-900" />
+                      ) : null}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
@@ -474,40 +505,52 @@ function MainMessengerShell() {
               </button>
             </div>
             {modalError ? <p className="text-xs text-red-600">{modalError}</p> : null}
+            <input
+              value={modalQuery}
+              onChange={(e) => void searchModalUsers(e.target.value)}
+              placeholder={t.phoneSearchPlaceholder}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm"
+            />
             <button
               type="button"
-              onClick={() => void openCreateGroup()}
+              onClick={() => openCreateGroup()}
               className="w-full py-2.5 px-4 rounded-xl bg-[#0B6E4F] text-white font-semibold text-sm flex items-center justify-center gap-2"
             >
               <Users className="w-4 h-4" />
               <span>{t.createGroup}</span>
             </button>
             <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {discoverUsers.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      setModalError('');
-                      const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
-                        method: 'POST',
-                        body: JSON.stringify({ peerUserId: u.id }),
-                      });
-                      setShowNewChatModal(false);
-                      await refreshConversations();
-                      setSelectedConversationId(res.conversation.id);
-                      setActiveTab('chats');
-                    } catch (err) {
-                      setModalError(err instanceof Error ? err.message : 'Unable to start conversation');
-                    }
-                  }}
-                  className="w-full text-left py-3 px-2 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-sm"
-                >
-                  <span className="font-medium">{u.fullName}</span>
-                  <span className="text-xs text-slate-500">@{u.username}</span>
-                </button>
-              ))}
+              {discoverUsers.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  {modalQuery.trim() ? t.phoneNotRegistered : t.enterPhoneToSearch}
+                </p>
+              ) : (
+                discoverUsers.map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setModalError('');
+                        const res = await webApi<{ conversation: Conversation }>('/conversations/direct', {
+                          method: 'POST',
+                          body: JSON.stringify({ peerUserId: u.id }),
+                        });
+                        setShowNewChatModal(false);
+                        await refreshConversations();
+                        setSelectedConversationId(res.conversation.id);
+                        setActiveTab('chats');
+                      } catch (err) {
+                        setModalError(err instanceof Error ? err.message : 'Unable to start conversation');
+                      }
+                    }}
+                    className="w-full text-left py-3 px-2 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-sm"
+                  >
+                    <span className="font-medium">{u.fullName}</span>
+                    <span className="text-xs text-slate-500">{u.phoneNumber || `@${u.username}`}</span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -572,12 +615,18 @@ function MainMessengerShell() {
                 onChange={(e) => setOnlyAdminsSend(e.target.checked)}
               />
             </label>
+            <input
+              value={modalQuery}
+              onChange={(e) => void searchModalUsers(e.target.value)}
+              placeholder={t.phoneSearchPlaceholder}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm"
+            />
             <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
               {discoverUsers.map((u) => {
                 const checked = groupMembers.includes(u.id);
                 return (
                   <label key={u.id} className="flex items-center justify-between py-2.5 text-sm cursor-pointer">
-                    <span>{u.fullName}</span>
+                    <span>{u.fullName} ({u.phoneNumber || `@${u.username}`})</span>
                     <input
                       type="checkbox"
                       checked={checked}

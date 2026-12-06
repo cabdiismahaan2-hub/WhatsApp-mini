@@ -106,6 +106,8 @@ export interface MessageReceipt {
 
 export interface Message {
   id: string;
+  clientMessageId?: string | null;
+  deliveryStatus?: 'sending' | ReceiptStatus;
   conversationId: string;
   senderId: string;
   type: MessageType;

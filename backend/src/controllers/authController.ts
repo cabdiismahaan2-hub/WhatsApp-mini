@@ -23,7 +23,8 @@ export class AuthController {
 
   login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const result = await this.store.loginUser(req.body.email, req.body.password);
+      const identifier = String(req.body.identifier || req.body.phoneNumber || req.body.email || '').trim();
+      const result = await this.store.loginUser(identifier, req.body.password);
       res.json(result);
     } catch (err) {
       next(err);

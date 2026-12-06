@@ -1,5 +1,6 @@
 import { Moon, Sun } from 'lucide-react';
 import React, { useState } from 'react';
+import { isValidPhoneNumber } from '../../packages/shared/src/phone.ts';
 import type { UserProfile } from '../../packages/shared/src/types.ts';
 import { useWebApp } from '../context/WebAppContext.tsx';
 import { webApi } from '../lib/api.ts';
@@ -15,6 +16,7 @@ export function AuthFlow() {
   const [username, setUsername] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -42,6 +44,10 @@ export function AuthFlow() {
     e.preventDefault();
     setError('');
     setNotice('');
+    if (!isValidPhoneNumber(phoneNumber)) {
+      setError(t.invalidPhone);
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await webApi<{
@@ -50,7 +56,14 @@ export function AuthFlow() {
         verificationRequired?: boolean;
       }>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ email, password, username, fullName, phoneNumber, language }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          username: username.trim(),
+          fullName: fullName.trim(),
+          phoneNumber,
+          language,
+        }),
       });
       if (res.verificationRequired || !res.accessToken) {
         setNotice(t.verifyEmailNotice);
@@ -71,7 +84,7 @@ export function AuthFlow() {
     try {
       const res = await webApi<{ accessToken: string; user: UserProfile }>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ identifier: identifier.trim(), password }),
       });
       await completeAuth(res.accessToken, res.user);
     } catch (err) {
@@ -259,8 +272,6 @@ export function AuthFlow() {
                 <label className="block text-sm">
                   <span className="text-slate-700 dark:text-slate-300 font-medium">{t.username}</span>
                   <input
-                    required
-                    minLength={3}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="amina_hassan"
@@ -270,11 +281,13 @@ export function AuthFlow() {
               </div>
 
               <label className="block text-sm">
-                <span className="text-slate-700 dark:text-slate-300 font-medium">{t.phoneNumber}</span>
+                <span className="text-slate-700 dark:text-slate-300 font-medium">{t.phoneNumber} *</span>
                 <input
+                  required
+                  type="tel"
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+252 61 500 0000"
+                  placeholder="+252615000001"
                   className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B6E4F]"
                 />
               </label>
@@ -282,7 +295,6 @@ export function AuthFlow() {
               <label className="block text-sm">
                 <span className="text-slate-700 dark:text-slate-300 font-medium">{t.email}</span>
                 <input
-                  required
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -312,6 +324,10 @@ export function AuthFlow() {
                 {submitting ? t.loading : t.register}
               </button>
 
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {t.testPhoneAuthNote}
+              </p>
+
               <p className="text-sm text-center text-slate-600 dark:text-slate-400">
                 <button
                   type="button"
@@ -335,12 +351,13 @@ export function AuthFlow() {
               ) : null}
 
               <label className="block text-sm">
-                <span className="text-slate-700 dark:text-slate-300 font-medium">{t.email}</span>
+                <span className="text-slate-700 dark:text-slate-300 font-medium">{t.phoneOrEmail}</span>
                 <input
                   required
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  type="text"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="+252615000001"
                   className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B6E4F]"
                 />
               </label>

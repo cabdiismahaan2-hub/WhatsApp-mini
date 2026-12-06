@@ -1,23 +1,47 @@
 import { z } from 'zod';
+import { isValidPhoneNumber, normalizePhoneNumber } from '../../../packages/shared/src/phone.ts';
 
 export const registerSchema = z.object({
-  email: z.string().trim().email().max(160),
+  email: z
+    .string()
+    .trim()
+    .max(160)
+    .optional()
+    .default('')
+    .refine((val) => !val || z.string().email().safeParse(val).success, 'Please provide a valid email address'),
   password: z.string().min(8).max(128),
   username: z
     .string()
     .trim()
-    .min(3)
     .max(32)
-    .regex(/^[a-zA-Z0-9_.-]+$/, 'Username may only contain letters, numbers, underscores, dots, and hyphens'),
+    .optional()
+    .default('')
+    .refine(
+      (val) => !val || (val.length >= 3 && /^[a-zA-Z0-9_.-]+$/.test(val)),
+      'Username may only contain letters, numbers, underscores, dots, and hyphens (min 3 characters)',
+    ),
   fullName: z.string().trim().min(1).max(80),
-  phoneNumber: z.string().trim().max(30).optional().default(''),
+  phoneNumber: z
+    .string()
+    .trim()
+    .min(7, 'Phone number is required (e.g. +252615000001)')
+    .max(30)
+    .refine((val) => isValidPhoneNumber(val), 'Invalid phone number format. Use international format such as +252615000001')
+    .transform((val) => normalizePhoneNumber(val)),
   language: z.enum(['so', 'en', 'ar']).optional().default('so'),
 });
 
-export const loginSchema = z.object({
-  email: z.string().trim().email(),
-  password: z.string().min(1),
-});
+export const loginSchema = z
+  .object({
+    identifier: z.string().trim().optional(),
+    email: z.string().trim().optional(),
+    phoneNumber: z.string().trim().optional(),
+    password: z.string().min(1),
+  })
+  .refine(
+    (data) => Boolean((data.identifier && data.identifier.length > 0) || (data.email && data.email.length > 0) || (data.phoneNumber && data.phoneNumber.length > 0)),
+    { message: 'Phone number or email is required' },
+  );
 
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().email(),
@@ -32,7 +56,13 @@ export const updateProfileSchema = z.object({
     .max(32)
     .regex(/^[a-zA-Z0-9_.-]+$/)
     .optional(),
-  phoneNumber: z.string().trim().max(30).optional(),
+  phoneNumber: z
+    .string()
+    .trim()
+    .max(30)
+    .refine((val) => !val || isValidPhoneNumber(val), 'Invalid phone number format. Use international format such as +252615000001')
+    .transform((val) => (val ? normalizePhoneNumber(val) : ''))
+    .optional(),
   bio: z.string().trim().max(240).optional(),
   avatarUrl: z.string().max(1024).nullable().optional(),
   language: z.enum(['so', 'en', 'ar']).optional(),
@@ -88,6 +118,7 @@ export const conversationFlagsSchema = z.object({
 
 export const sendMessageSchema = z.object({
   conversationId: z.string().uuid(),
+  clientMessageId: z.string().trim().min(8).max(128).optional(),
   type: z.enum(['text', 'image', 'video', 'voice', 'audio', 'file']).default('text'),
   content: z.string().max(5000).default(''),
   replyToMessageId: z.string().uuid().nullable().optional(),

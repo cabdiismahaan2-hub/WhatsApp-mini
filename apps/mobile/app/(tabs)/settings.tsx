@@ -27,7 +27,9 @@ export default function SettingsScreen() {
     <ScrollView contentContainerStyle={[styles.container, isDark && styles.darkBg]}>
       <Pressable style={styles.card} onPress={() => router.push('/profile')}>
         <Text style={[styles.title, isDark && styles.textLight]}>{user?.fullName}</Text>
-        <Text style={styles.sub}>@{user?.username} · {t.profile}</Text>
+        <Text style={styles.sub}>
+          {user?.phoneNumber ? `${user.phoneNumber} · ` : ''}@{user?.username} · {t.profile}
+        </Text>
       </Pressable>
 
       <View style={styles.section}>

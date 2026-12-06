@@ -65,14 +65,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const attachRealtime = useCallback(
     (token: string) => {
       const socket = connectMobileSocket(token);
+      socket.on('connect', () => {
+        void refreshConversations();
+      });
+      socket.on('messages:sync', () => {
+        void refreshConversations();
+      });
       socket.on('message:new', () => {
         void refreshConversations();
       });
       socket.on('conversation:updated', () => {
         void refreshConversations();
       });
-      socket.on('presence:update', () => {
-        void refreshConversations();
+      socket.on('presence:update', (payload: { userId: string; isOnline: boolean; lastSeenAt: string }) => {
+        setConversations((prev) =>
+          prev.map((conv) => ({
+            ...conv,
+            members: conv.members?.map((m) =>
+              m.userId === payload.userId && m.profile
+                ? {
+                    ...m,
+                    profile: {
+                      ...m.profile,
+                      isOnline: payload.isOnline,
+                      lastSeenAt: payload.lastSeenAt,
+                    },
+                  }
+                : m,
+            ),
+          })),
+        );
       });
       socket.on('call:incoming', (payload: { call: CallRecord }) => {
         setIncomingCall(payload.call);

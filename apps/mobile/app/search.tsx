@@ -46,12 +46,16 @@ export default function SearchScreen() {
       />
 
       <Text style={[styles.section, isDark && styles.textLight]}>{t.contacts}</Text>
-      {users.map((u) => (
-        <Pressable key={u.id} style={styles.row} onPress={() => void openChatWithUser(u.id)}>
-          <Text style={[styles.title, isDark && styles.textLight]}>{u.fullName}</Text>
-          <Text style={styles.sub}>@{u.username}</Text>
-        </Pressable>
-      ))}
+      {query.trim() && query.replace(/\D/g, '').length >= 7 && users.length === 0 ? (
+        <Text style={styles.sub}>{t.phoneNotRegistered}</Text>
+      ) : (
+        users.map((u) => (
+          <Pressable key={u.id} style={styles.row} onPress={() => void openChatWithUser(u.id)}>
+            <Text style={[styles.title, isDark && styles.textLight]}>{u.fullName}</Text>
+            <Text style={styles.sub}>{u.phoneNumber || `@${u.username}`}</Text>
+          </Pressable>
+        ))
+      )}
 
       <Text style={[styles.section, isDark && styles.textLight]}>{t.chats}</Text>
       <FlatList

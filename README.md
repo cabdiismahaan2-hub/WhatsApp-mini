@@ -5,8 +5,8 @@ A full-stack, cross-platform community messaging application built with **React 
 ## Features
 
 - **Languages & Themes**: Somali (`so`, default), English (`en`), and Arabic (`ar` with RTL), with Light and Dark modes.
-- **Authentication & Profiles**: Registration, login, email verification, password recovery, profile photo upload, unique username, phone number, bio, and account deletion.
-- **Private Realtime Messaging**: 1:1 conversations, live Socket.IO delivery, timestamps, sent/delivered/read ticks, typing indicators, online/last-seen presence, reply, forward, edit, delete, emoji reactions, message search, archive, mute, user blocking, and abuse reporting.
+- **Phone-Number Test Authentication & Profiles**: Required normalized international phone number registration (unique normalized numbers, no duplicate accounts), phone-or-email password login in test mode (no paid SMS gateway required; phone numbers are not SMS-OTP verified), profile photo upload, unique username, bio, and account deletion.
+- **Find by Phone Number & Private Realtime Messaging**: Privacy-safe exact phone search (`/api/users/search-by-phone`, no full-database dump, private fields masked), 1:1 conversations, live Socket.IO delivery, `clientMessageId` duplicate prevention, offline message queueing & reconnect sync (`messages:sync`), timestamps, `sending`/`sent`/`delivered`/`read` ticks, typing indicators, live online/last-seen presence, reply, forward, edit, delete, emoji reactions, message search, archive, mute, user blocking, and abuse reporting.
 - **Group Messaging**: Group creation, admin-only send/edit permissions, add/remove members, promote/demote admins, and join via invite code.
 - **Media & Voice Notes**: Image, video, file attachments, and voice note recording stored in private buckets with signed URLs.
 - **24-Hour Status Updates**: Text, image, and video statuses expiring after 24 hours, with viewer tracking and privacy controls.

@@ -166,6 +166,24 @@ export class RealtimeService {
       const latestUser = (await this.store.getUserById(user.id)) || user;
       this.emitPresenceUpdate(latestUser, true);
 
+      // Deliver any pending messages that arrived while this user was offline
+      const pendingDeliveries = await this.store.markPendingMessagesDelivered(user.id);
+      if (pendingDeliveries.length > 0) {
+        const syncedConversationIds = new Set<string>();
+        for (const item of pendingDeliveries) {
+          syncedConversationIds.add(item.conversationId);
+          this.emitToConversation(item.conversationId, 'message:receipt', {
+            messageId: item.messageId,
+            conversationId: item.conversationId,
+            receipts: item.receipts,
+          });
+        }
+        this.emitToUser(user.id, 'messages:sync', {
+          count: pendingDeliveries.length,
+          conversationIds: Array.from(syncedConversationIds),
+        });
+      }
+
       socket.on('conversation:join', async (payload: { conversationId: string }) => {
         if (isUuid(payload?.conversationId) && (await this.store.isMember(payload.conversationId, user.id))) {
           socket.join(`conversation:${payload.conversationId}`);
@@ -307,6 +325,11 @@ export class RealtimeService {
       isOnline,
       lastSeenAt: new Date().toISOString(),
     });
+  }
+
+  isUserConnected(userId: string): boolean {
+    const set = this.activeConnections.get(userId);
+    return Boolean(set && set.size > 0);
   }
 
   emitToConversation(conversationId: string, event: string, payload: unknown): void {

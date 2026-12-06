@@ -25,6 +25,7 @@ export function createBackendRuntime(overrideConfig?: Partial<AppConfig>): Backe
   const app = express();
   const httpServer = http.createServer(app);
   const store = new DataStore(config);
+  void store.resetAllOnlineStatuses().catch(() => undefined);
   const realtime = new RealtimeService(httpServer, config, store);
   const notifications = new NotificationService(config, store);
 

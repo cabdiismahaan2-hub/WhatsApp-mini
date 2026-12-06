@@ -19,6 +19,16 @@ export class UsersController {
     }
   };
 
+  searchByPhone = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const phone = String(req.query.phone || req.query.q || '');
+      const result = await this.store.findUserByPhone(req.authUser!.id, phone);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  };
+
   getById = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       const targetId = String(req.params.id);

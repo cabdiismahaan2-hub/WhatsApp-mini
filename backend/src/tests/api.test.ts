@@ -76,85 +76,161 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     assert.equal(res.data.status, 'ok');
   });
 
-  it('registers users and validates registration payload', async () => {
+  it('registers users with normalized unique phones and validates registration payload', async () => {
     const invalid = await api<{ error: string }>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email: 'not-an-email', password: '123', username: 'a', fullName: '' }),
+      body: JSON.stringify({
+        email: 'not-an-email',
+        password: '123',
+        username: 'a',
+        fullName: '',
+        phoneNumber: '0615000001',
+      }),
     });
     assert.equal(invalid.status, 400);
 
-    const regA = await api<{ accessToken: string; user: { id: string; username: string } }>('/auth/register', {
+    const missingCountryCode = await api<{ error: string }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'amina.test@iskuxidhka.so',
+        fullName: 'Bad Phone',
+        phoneNumber: '0615000001',
         password: 'StrongPassword123!',
-        username: 'amina_test',
-        fullName: 'Amina Test',
-        phoneNumber: '+252615000001',
       }),
     });
+    assert.equal(missingCountryCode.status, 400);
+
+    const regA = await api<{ accessToken: string; user: { id: string; username: string; phoneNumber: string } }>(
+      '/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email: 'amina.test@iskuxidhka.so',
+          password: 'StrongPassword123!',
+          username: 'amina_test',
+          fullName: 'Amina Test',
+          phoneNumber: '+252 61 500 0001',
+        }),
+      },
+    );
     assert.equal(regA.status, 201);
     assert.ok(regA.data.accessToken);
+    assert.equal(regA.data.user.phoneNumber, '+252615000001');
     userAToken = regA.data.accessToken;
     userAId = regA.data.user.id;
 
-    const dup = await api<{ error: string }>('/auth/register', {
+    // Duplicate normalized phone (00252... == +252...) must be rejected with 409
+    const dupPhone = await api<{ error: string }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
-        email: 'amina.test@iskuxidhka.so',
+        email: 'amina.dup@iskuxidhka.so',
         password: 'StrongPassword123!',
         username: 'amina_dup',
         fullName: 'Amina Dup',
+        phoneNumber: '00252615000001',
       }),
     });
-    assert.equal(dup.status, 409);
+    assert.equal(dupPhone.status, 409);
 
-    const regB = await api<{ accessToken: string; user: { id: string } }>('/auth/register', {
+    const regB = await api<{ accessToken: string; user: { id: string; phoneNumber: string } }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         email: 'hassan.test@iskuxidhka.so',
         password: 'StrongPassword123!',
         username: 'hassan_test',
         fullName: 'Hassan Test',
+        phoneNumber: '+252615000002',
       }),
     });
     assert.equal(regB.status, 201);
+    assert.equal(regB.data.user.phoneNumber, '+252615000002');
     userBToken = regB.data.accessToken;
     userBId = regB.data.user.id;
 
-    const regC = await api<{ accessToken: string; user: { id: string } }>('/auth/register', {
+    const regC = await api<{ accessToken: string; user: { id: string; phoneNumber: string } }>('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         email: 'layla.test@iskuxidhka.so',
         password: 'StrongPassword123!',
         username: 'layla_test',
         fullName: 'Layla Test',
+        phoneNumber: '+252615000003',
       }),
     });
     assert.equal(regC.status, 201);
     userCToken = regC.data.accessToken;
     userCId = regC.data.user.id;
+
+    // Phone-only test registration (no email or username required)
+    const regPhoneOnly = await api<{ accessToken: string; user: { id: string; phoneNumber: string; username: string } }>(
+      '/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Fartun PhoneOnly',
+          phoneNumber: '+252615000004',
+          password: 'StrongPassword123!',
+        }),
+      },
+    );
+    assert.equal(regPhoneOnly.status, 201);
+    assert.equal(regPhoneOnly.data.user.phoneNumber, '+252615000004');
+    assert.ok(regPhoneOnly.data.user.username.length >= 3);
   });
 
-  it('authenticates valid login and rejects invalid credentials or missing JWT', async () => {
+  it('authenticates login by phone number or email and protects user directory privacy', async () => {
     const unauth = await api('/auth/me');
     assert.equal(unauth.status, 401);
 
     const badPass = await api('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email: 'amina.test@iskuxidhka.so', password: 'WrongPassword!' }),
+      body: JSON.stringify({ identifier: '+252615000001', password: 'WrongPassword!' }),
     });
     assert.equal(badPass.status, 401);
 
-    const login = await api<{ accessToken: string; user: { id: string } }>('/auth/login', {
+    // Login using formatted phone number
+    const phoneLogin = await api<{ accessToken: string; user: { id: string; phoneNumber: string } }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: '00252-615-000001', password: 'StrongPassword123!' }),
+    });
+    assert.equal(phoneLogin.status, 200);
+    assert.equal(phoneLogin.data.user.id, userAId);
+    assert.equal(phoneLogin.data.user.phoneNumber, '+252615000001');
+
+    // Login using email still works
+    const emailLogin = await api<{ accessToken: string; user: { id: string } }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email: 'amina.test@iskuxidhka.so', password: 'StrongPassword123!' }),
     });
-    assert.equal(login.status, 200);
-    assert.equal(login.data.user.id, userAId);
+    assert.equal(emailLogin.status, 200);
+    assert.equal(emailLogin.data.user.id, userAId);
+
+    // Empty /users/search must never dump all registered accounts
+    const blankSearch = await api<{ users: unknown[] }>('/users/search?q=', { token: userAToken });
+    assert.equal(blankSearch.status, 200);
+    assert.equal(blankSearch.data.users.length, 0);
+
+    // Privacy-safe exact search-by-phone finds User B and strips private email
+    const foundByPhone = await api<{
+      registered: boolean;
+      user: { id: string; fullName: string; phoneNumber: string; email: string } | null;
+    }>('/users/search-by-phone?phone=00252-615-000002', { token: userAToken });
+    assert.equal(foundByPhone.status, 200);
+    assert.equal(foundByPhone.data.registered, true);
+    assert.equal(foundByPhone.data.user?.id, userBId);
+    assert.equal(foundByPhone.data.user?.phoneNumber, '+252615000002');
+    assert.equal(foundByPhone.data.user?.email, '');
+
+    // Unregistered number returns clear registered=false state
+    const missingByPhone = await api<{ registered: boolean; user: null }>(
+      '/users/search-by-phone?phone=%2B252619999999',
+      { token: userAToken },
+    );
+    assert.equal(missingByPhone.status, 200);
+    assert.equal(missingByPhone.data.registered, false);
+    assert.equal(missingByPhone.data.user, null);
   });
 
-  it('creates direct conversation, exchanges realtime messages, and enforces membership isolation', async () => {
+  it('creates direct conversation, exchanges realtime & idempotent messages, handles offline reconnect sync, and enforces isolation', async () => {
     const convRes = await api<{ conversation: { id: string } }>('/conversations/direct', {
       method: 'POST',
       token: userAToken,
@@ -163,46 +239,93 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     assert.equal(convRes.status, 201);
     directConvId = convRes.data.conversation.id;
 
-    // Connect User B over Socket.IO and verify real-time delivery
-    const socketB = ioClient(baseUrl, {
-      auth: { token: userBToken },
-      transports: ['websocket'],
-    });
+    // Before sockets connect, users are offline
+    const bBeforeConnect = await api<{ user: { isOnline: boolean } }>(`/users/${userBId}`, { token: userAToken });
+    assert.equal(bBeforeConnect.data.user.isOnline, false);
 
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Socket connect timeout')), 5000);
-      socketB.on('connect', () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-    });
+    // Connect User A and User B over Socket.IO
+    const socketA = ioClient(baseUrl, { auth: { token: userAToken }, transports: ['websocket'] });
+    const socketB = ioClient(baseUrl, { auth: { token: userBToken }, transports: ['websocket'] });
 
-    const receivedPromise = new Promise<{ id: string; content: string }>((resolve, reject) => {
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Socket A connect timeout')), 5000);
+        socketA.on('connect', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      }),
+      new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Socket B connect timeout')), 5000);
+        socketB.on('connect', () => {
+          clearTimeout(t);
+          resolve();
+        });
+      }),
+    ]);
+
+    const bOnlineCheck = await api<{ user: { isOnline: boolean } }>(`/users/${userBId}`, { token: userAToken });
+    assert.equal(bOnlineCheck.data.user.isOnline, true);
+
+    const receivedPromise = new Promise<{ id: string; content: string; createdAt: string }>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Realtime message timeout')), 5000);
-      socketB.on('message:new', (payload: { message: { id: string; content: string } }) => {
+      socketB.on('message:new', (payload: { message: { id: string; content: string; createdAt: string } }) => {
         clearTimeout(timeout);
         resolve(payload.message);
       });
     });
 
-    const sendRes = await api<{ message: { id: string; content: string } }>('/messages', {
+    const clientMessageId = 'cid-test-message-001';
+    const sendRes = await api<{
+      message: { id: string; content: string; clientMessageId?: string; receipts?: Array<{ userId: string; status: string }> };
+    }>('/messages', {
       method: 'POST',
       token: userAToken,
       body: JSON.stringify({
         conversationId: directConvId,
+        clientMessageId,
         type: 'text',
         content: 'Asalaamu calaykum Xasan!',
       }),
     });
     assert.equal(sendRes.status, 201);
     firstMessageId = sendRes.data.message.id;
+    assert.equal(sendRes.data.message.clientMessageId, clientMessageId);
+    // Online recipient is immediately marked delivered
+    assert.ok(sendRes.data.message.receipts?.some((r) => r.userId === userBId && r.status === 'delivered'));
 
     const realtimeMsg = await receivedPromise;
     assert.equal(realtimeMsg.id, firstMessageId);
     assert.equal(realtimeMsg.content, 'Asalaamu calaykum Xasan!');
-    socketB.disconnect();
+    assert.ok(realtimeMsg.createdAt);
 
-    // User B marks message read; User C (non-member) must be denied
+    // Duplicate retry with same clientMessageId returns deduplicated=true without duplicating DB row
+    const duplicateRetry = await api<{ deduplicated?: boolean; message: { id: string } }>('/messages', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: directConvId,
+        clientMessageId,
+        type: 'text',
+        content: 'Asalaamu calaykum Xasan!',
+      }),
+    });
+    assert.equal(duplicateRetry.status, 200);
+    assert.equal(duplicateRetry.data.deduplicated, true);
+    assert.equal(duplicateRetry.data.message.id, firstMessageId);
+
+    // User B marks message read -> User A receives read receipt event
+    const readReceiptEvent = new Promise<{ messageId: string; receipts: Array<{ userId: string; status: string }> }>(
+      (resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Read receipt socket timeout')), 5000);
+        socketA.on('message:receipt', (payload: { messageId: string; receipts: Array<{ userId: string; status: string }> }) => {
+          if (payload.messageId === firstMessageId && payload.receipts.some((r) => r.status === 'read')) {
+            clearTimeout(timeout);
+            resolve(payload);
+          }
+        });
+      },
+    );
     const receiptRes = await api<{ message: { receipts: Array<{ userId: string; status: string }> } }>(
       `/messages/${firstMessageId}/receipts`,
       {
@@ -213,11 +336,114 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     );
     assert.equal(receiptRes.status, 200);
     assert.ok(receiptRes.data.message.receipts.some((r) => r.userId === userBId && r.status === 'read'));
+    await readReceiptEvent;
+
+    // Disconnect User B -> verify offline presence -> queue offline messages -> reconnect & verify pending delivery
+    const bOfflineEvent = new Promise<{ userId: string; isOnline: boolean }>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Presence offline timeout')), 5000);
+      socketA.on('presence:update', (payload: { userId: string; isOnline: boolean }) => {
+        if (payload.userId === userBId && payload.isOnline === false) {
+          clearTimeout(timeout);
+          resolve(payload);
+        }
+      });
+    });
+    socketB.disconnect();
+    await bOfflineEvent;
+
+    const offlineSend1 = await api<{ message: { id: string; receipts?: Array<{ userId: string; status: string }> } }>(
+      '/messages',
+      {
+        method: 'POST',
+        token: userAToken,
+        body: JSON.stringify({
+          conversationId: directConvId,
+          clientMessageId: 'cid-offline-001',
+          type: 'text',
+          content: 'Offline message 1',
+        }),
+      },
+    );
+    assert.equal(offlineSend1.status, 201);
+    const offlineMsg1Id = offlineSend1.data.message.id;
+    assert.equal(
+      offlineSend1.data.message.receipts?.some((r) => r.userId === userBId && r.status === 'delivered'),
+      false,
+    );
+
+    const offlineSend2 = await api<{ message: { id: string } }>('/messages', {
+      method: 'POST',
+      token: userAToken,
+      body: JSON.stringify({
+        conversationId: directConvId,
+        clientMessageId: 'cid-offline-002',
+        type: 'text',
+        content: 'Offline message 2',
+      }),
+    });
+    assert.equal(offlineSend2.status, 201);
+    const offlineMsg2Id = offlineSend2.data.message.id;
+
+    // Reconnect User B -> User B receives messages:sync & User A receives delivered receipts
+    const deliveredReceiptForOffline = new Promise<void>((resolve, reject) => {
+      const seen = new Set<string>();
+      const timeout = setTimeout(() => reject(new Error('Pending delivery receipt timeout')), 5000);
+      socketA.on('message:receipt', (payload: { messageId: string; receipts: Array<{ userId: string; status: string }> }) => {
+        if (
+          (payload.messageId === offlineMsg1Id || payload.messageId === offlineMsg2Id) &&
+          payload.receipts.some((r) => r.userId === userBId && r.status === 'delivered')
+        ) {
+          seen.add(payload.messageId);
+          if (seen.size === 2) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        }
+      });
+    });
+
+    const socketBReconnect = ioClient(baseUrl, { auth: { token: userBToken }, transports: ['websocket'] });
+    const syncEvent = new Promise<{ conversationIds: string[] }>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('messages:sync timeout')), 5000);
+      socketBReconnect.on('messages:sync', (payload: { conversationIds: string[] }) => {
+        clearTimeout(timeout);
+        resolve(payload);
+      });
+    });
+
+    await Promise.all([syncEvent, deliveredReceiptForOffline]);
+    socketA.disconnect();
+    socketBReconnect.disconnect();
+
+    // Verify chronological ordering & zero duplicates
+    const historyRes = await api<{ messages: Array<{ id: string; content: string; createdAt: string }> }>(
+      `/conversations/${directConvId}/messages`,
+      { token: userBToken },
+    );
+    assert.equal(historyRes.status, 200);
+    assert.equal(historyRes.data.messages.length, 3);
+    assert.deepEqual(
+      historyRes.data.messages.map((m) => m.content),
+      ['Asalaamu calaykum Xasan!', 'Offline message 1', 'Offline message 2'],
+    );
+    assert.ok(historyRes.data.messages[0].createdAt <= historyRes.data.messages[1].createdAt);
+    assert.ok(historyRes.data.messages[1].createdAt <= historyRes.data.messages[2].createdAt);
+
+    // Outsider User C must be denied conversation & message access via REST & Socket.IO
+    const outsiderConv = await api(`/conversations/${directConvId}`, { token: userCToken });
+    assert.ok(outsiderConv.status === 403 || outsiderConv.status === 404);
 
     const outsiderRead = await api(`/conversations/${directConvId}/messages`, {
       token: userCToken,
     });
     assert.equal(outsiderRead.status, 403);
+
+    const outsiderSend = await api('/messages', {
+      method: 'POST',
+      token: userCToken,
+      body: JSON.stringify({ conversationId: directConvId, type: 'text', content: 'Intrusion' }),
+    });
+    assert.equal(outsiderSend.status, 403);
 
     const outsiderEdit = await api(`/messages/${firstMessageId}`, {
       method: 'PATCH',
@@ -578,5 +804,58 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
       body: JSON.stringify({ status: 'accepted' }),
     });
     assert.equal(postTerminalAccept.status, 400);
+  });
+
+  it('persists messages, receipts, and resets stale online presence across a full server restart', async () => {
+    runtime.realtime.close();
+    await new Promise<void>((resolve) => runtime.httpServer.close(() => resolve()));
+
+    runtime = createBackendRuntime({
+      port: 0,
+      useSupabase: false,
+      supabaseUrl: '',
+      supabaseAnonKey: '',
+      supabaseServiceRoleKey: '',
+      dataFilePath: path.join(tempDir, 'test-db.json'),
+      uploadsDir: path.join(tempDir, 'uploads'),
+    });
+    runtime.mountNotFound();
+
+    await new Promise<void>((resolve) => {
+      runtime.httpServer.listen(0, '127.0.0.1', () => {
+        const addr = runtime.httpServer.address();
+        if (addr && typeof addr === 'object') {
+          baseUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+
+    // Re-login after restart using phone numbers
+    const loginA = await api<{ accessToken: string; user: { id: string; isOnline: boolean } }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: '+252615000001', password: 'StrongPassword123!' }),
+    });
+    assert.equal(loginA.status, 200);
+    assert.equal(loginA.data.user.isOnline, false);
+
+    // User B also starts offline after server restart
+    const loginB = await api<{ accessToken: string; user: { id: string; isOnline: boolean } }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: '+252615000002', password: 'StrongPassword123!' }),
+    });
+    assert.equal(loginB.status, 200);
+    assert.equal(loginB.data.user.isOnline, false);
+
+    // All previously sent online and offline messages remain persisted in order
+    const persistedMsgs = await api<{ messages: Array<{ content: string; createdAt: string }> }>(
+      `/conversations/${directConvId}/messages`,
+      { token: loginB.data.accessToken },
+    );
+    assert.equal(persistedMsgs.status, 200);
+    assert.deepEqual(
+      persistedMsgs.data.messages.map((m) => m.content),
+      ['Asalaamu calaykum Xasan!', 'Offline message 1', 'Offline message 2'],
+    );
   });
 });

@@ -77,6 +77,7 @@ export function createApiRouter(deps: {
 
   // Users, Contacts, Privacy, Blocks & Abuse Reporting
   router.get('/users/search', requireAuth, usersCtrl.search);
+  router.get('/users/search-by-phone', requireAuth, usersCtrl.searchByPhone);
   router.get('/users/me/blocks', requireAuth, usersCtrl.listBlocked);
   router.patch('/users/me', requireAuth, validateBody(updateProfileSchema), usersCtrl.updateMe);
   router.delete('/users/me', requireAuth, usersCtrl.deleteMe);

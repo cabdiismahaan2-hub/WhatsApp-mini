@@ -104,8 +104,16 @@ export function WebAppProvider({ children }: { children: React.ReactNode }) {
       setLanguageState(profile.language || 'so');
       const socket = connectWebSocket(token);
 
-      socket.on('connect', () => setSocketConnected(true));
+      socket.on('connect', () => {
+        setSocketConnected(true);
+        void refreshConversations();
+        void refreshNotifications();
+      });
       socket.on('disconnect', () => setSocketConnected(false));
+      socket.on('messages:sync', () => {
+        void refreshConversations();
+        void refreshNotifications();
+      });
       socket.on('message:new', () => {
         void refreshConversations();
         void refreshNotifications();

@@ -7,19 +7,41 @@ import { apiRequest } from '../../src/lib/api';
 
 export default function GroupCreateScreen() {
   const router = useRouter();
-  const { t, isDark, refreshConversations } = useApp();
+  const { user, conversations, t, isDark, refreshConversations } = useApp();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [onlyAdminsCanSend, setOnlyAdminsCanSend] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    apiRequest<{ users: UserProfile[] }>('/users/search')
-      .then((res) => setUsers(res.users))
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      const known = new Map<string, UserProfile>();
+      for (const conv of conversations) {
+        for (const m of conv.members || []) {
+          if (m.userId !== user?.id && m.profile) {
+            known.set(m.userId, m.profile);
+          }
+        }
+      }
+      setUsers(Array.from(known.values()));
+      return;
+    }
+
+    let cancelled = false;
+    apiRequest<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(trimmed)}`)
+      .then((res) => {
+        if (!cancelled) setUsers(res.users);
+      })
       .catch(() => undefined);
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversations, searchQuery, user?.id]);
 
   const toggleSelect = (uid: string) => {
     setSelectedIds((prev) => (prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]));
@@ -68,6 +90,13 @@ export default function GroupCreateScreen() {
       </View>
 
       <Text style={[styles.sectionTitle, isDark && styles.textLight]}>{t.members}</Text>
+      <TextInput
+        style={[styles.input, isDark && styles.inputDark]}
+        placeholder={t.searchPlaceholder}
+        placeholderTextColor="#94A3B8"
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+      />
       <FlatList
         data={users}
         keyExtractor={(item) => item.id}

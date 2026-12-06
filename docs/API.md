@@ -6,16 +6,17 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 - `GET /api/health` — Returns service status and active persistence mode (`supabase` or `local-persistent`).
 
 ## Authentication
-- `POST /api/auth/register` — Register user (`email`, `password`, `username`, `fullName`, `phoneNumber`, `language`).
-- `POST /api/auth/login` — Authenticate and receive session access token.
+- `POST /api/auth/register` — Register user (`phoneNumber` required in international E.164 format, normalized & unique; `password`, `fullName`; optional `email`, `username`, `language`). Test-mode password auth (no paid SMS OTP).
+- `POST /api/auth/login` — Authenticate using `identifier` (`phoneNumber` or `email`) and `password` to receive a session access token.
 - `POST /api/auth/forgot-password` — Trigger password recovery email.
 - `POST /api/auth/logout` — Mark user offline.
 - `GET /api/auth/me` — Fetch authenticated user's profile.
 
 ## Users, Contacts, Blocks & Abuse Reporting
-- `GET /api/users/search?q=` — Search non-blocked users by username, full name, or phone number.
+- `GET /api/users/search?q=` — Search non-blocked users by username, full name, or normalized phone number (returns `[]` when `q` is empty; never dumps the user database).
+- `GET /api/users/search-by-phone?phone=` — Privacy-safe exact normalized phone lookup (`{ registered: boolean, user: UserProfile | null }` with private fields like `email` masked).
 - `GET /api/users/:id` — Fetch user profile (respects blocks and privacy settings).
-- `PATCH /api/users/me` — Update profile fields, language, privacy settings, and notification preferences.
+- `PATCH /api/users/me` — Update profile fields (validates/normalizes `phoneNumber` uniqueness), language, privacy settings, and notification preferences.
 - `DELETE /api/users/me` — Permanently delete user account.
 - `GET /api/users/me/blocks` — List blocked users.
 - `POST /api/users/:id/block` — Block a user.
@@ -29,7 +30,7 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 - `PATCH /api/conversations/:id/flags` — Update `isArchived`, `isMuted`, `mutedUntil`.
 - `GET /api/conversations/:id/messages` — List messages for conversation.
 - `GET /api/messages/search?q=` — Search authorized messages.
-- `POST /api/messages` — Send text, reply, forward, or attachment message.
+- `POST /api/messages` — Send text, reply, forward, or attachment message (supports optional `clientMessageId` for idempotent duplicate prevention).
 - `PATCH /api/messages/:id` — Edit sender's own message.
 - `DELETE /api/messages/:id` — Soft-delete sender's own message.
 - `POST /api/messages/:id/reactions` — Toggle emoji reaction.
@@ -63,4 +64,4 @@ Base path: `/api` (Protected routes require `Authorization: Bearer <token>`).
 
 ## Socket.IO Events
 - Client emits: `conversation:join`, `call:join`, `typing:start`, `typing:stop`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:end`
-- Server emits: `message:new`, `message:updated`, `message:receipt`, `typing:update`, `presence:update`, `conversation:updated`, `conversation:removed`, `call:incoming`, `call:status`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:ended`, `call:error`
+- Server emits: `message:new`, `message:updated`, `message:receipt`, `messages:sync`, `typing:update`, `presence:update`, `conversation:updated`, `conversation:removed`, `call:incoming`, `call:status`, `call:offer`, `call:answer`, `call:ice-candidate`, `call:ended`, `call:error`

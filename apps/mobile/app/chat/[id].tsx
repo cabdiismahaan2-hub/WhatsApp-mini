@@ -39,9 +39,26 @@ export default function IndividualChatScreen() {
   const [typingUser, setTypingUser] = useState<string | null>(null);
   const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [playingAttachmentId, setPlayingAttachmentId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const soundRef = useRef<Audio.Sound | null>(null);
+
+  const upsertMessage = useCallback((incoming: Message) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex(
+        (m) =>
+          m.id === incoming.id ||
+          (Boolean(incoming.clientMessageId) && m.clientMessageId === incoming.clientMessageId),
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = incoming;
+        return next;
+      }
+      return [...prev, incoming].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    });
+  }, []);
 
   const startCall = useCallback(
     async (calleeId: string, type: 'voice' | 'video') => {
@@ -156,10 +173,13 @@ export default function IndividualChatScreen() {
 
       for (const m of msgRes.messages) {
         if (m.senderId !== user?.id && !m.isDeleted) {
-          apiRequest(`/messages/${m.id}/receipts`, {
-            method: 'POST',
-            body: JSON.stringify({ status: 'read' }),
-          }).catch(() => undefined);
+          const myReceipt = m.receipts?.find((r) => r.userId === user?.id);
+          if (!myReceipt || myReceipt.status !== 'read') {
+            apiRequest(`/messages/${m.id}/receipts`, {
+              method: 'POST',
+              body: JSON.stringify({ status: 'read' }),
+            }).catch(() => undefined);
+          }
         }
       }
     } catch (err) {
@@ -174,11 +194,42 @@ export default function IndividualChatScreen() {
 
     socket.emit('conversation:join', { conversationId: id });
 
+    const onConnectOrSync = () => {
+      socket.emit('conversation:join', { conversationId: id });
+      void loadChat();
+    };
+
+    const onMessagesSync = (payload: { conversationIds?: string[] }) => {
+      if (!payload?.conversationIds || payload.conversationIds.includes(id)) {
+        void loadChat();
+      }
+    };
+
+    const onPresence = (payload: { userId: string; isOnline: boolean; lastSeenAt: string }) => {
+      setConversation((prev) =>
+        prev
+          ? {
+              ...prev,
+              members: prev.members?.map((m) =>
+                m.userId === payload.userId && m.profile
+                  ? {
+                      ...m,
+                      profile: {
+                        ...m.profile,
+                        isOnline: payload.isOnline,
+                        lastSeenAt: payload.lastSeenAt,
+                      },
+                    }
+                  : m,
+              ),
+            }
+          : prev,
+      );
+    };
+
     const onNew = (payload: { message: Message }) => {
       if (payload.message.conversationId !== id) return;
-      setMessages((prev) =>
-        prev.some((m) => m.id === payload.message.id) ? prev : [...prev, payload.message],
-      );
+      upsertMessage(payload.message);
       if (payload.message.senderId !== user?.id) {
         apiRequest(`/messages/${payload.message.id}/receipts`, {
           method: 'POST',
@@ -192,32 +243,52 @@ export default function IndividualChatScreen() {
       setMessages((prev) => prev.map((m) => (m.id === payload.message.id ? payload.message : m)));
     };
 
+    const onReceipt = (payload: {
+      messageId: string;
+      conversationId: string;
+      receipts: Message['receipts'];
+    }) => {
+      if (payload.conversationId !== id) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === payload.messageId ? { ...m, receipts: payload.receipts } : m)),
+      );
+    };
+
     const onTyping = (payload: { conversationId: string; userId: string; fullName: string; isTyping: boolean }) => {
       if (payload.conversationId !== id || payload.userId === user?.id) return;
       setTypingUser(payload.isTyping ? payload.fullName : null);
     };
 
+    socket.on('connect', onConnectOrSync);
+    socket.on('messages:sync', onMessagesSync);
+    socket.on('presence:update', onPresence);
     socket.on('message:new', onNew);
     socket.on('message:updated', onUpdated);
+    socket.on('message:receipt', onReceipt);
     socket.on('typing:update', onTyping);
 
     return () => {
+      socket.off('connect', onConnectOrSync);
+      socket.off('messages:sync', onMessagesSync);
+      socket.off('presence:update', onPresence);
       socket.off('message:new', onNew);
       socket.off('message:updated', onUpdated);
+      socket.off('message:receipt', onReceipt);
       socket.off('typing:update', onTyping);
       soundRef.current?.unloadAsync().catch(() => undefined);
     };
-  }, [id, loadChat, user?.id]);
+  }, [id, loadChat, upsertMessage, user?.id]);
 
   const handleSend = async () => {
     const trimmed = inputText.trim();
-    if (!trimmed || !id) return;
+    if (!trimmed || !id || sending || !user) return;
     setErrorMsg('');
     const socket = getMobileSocket();
     socket?.emit('typing:stop', { conversationId: id });
 
-    try {
-      if (editingMsg) {
+    if (editingMsg) {
+      setSending(true);
+      try {
         const res = await apiRequest<{ message: Message }>(`/messages/${editingMsg.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ content: trimmed }),
@@ -225,24 +296,61 @@ export default function IndividualChatScreen() {
         setMessages((prev) => prev.map((m) => (m.id === res.message.id ? res.message : m)));
         setEditingMsg(null);
         setInputText('');
-        return;
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to send message');
+      } finally {
+        setSending(false);
       }
+      return;
+    }
 
+    const clientMessageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const nowIso = new Date().toISOString();
+    const pendingReply = replyTo;
+    const optimistic: Message = {
+      id: `pending_${clientMessageId}`,
+      clientMessageId,
+      deliveryStatus: 'sending',
+      conversationId: id,
+      senderId: user.id,
+      type: 'text',
+      content: trimmed,
+      replyToMessageId: pendingReply?.id ?? null,
+      forwardedFromMessageId: null,
+      isEdited: false,
+      isDeleted: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      sender: user,
+      replyToMessage: pendingReply,
+      receipts: [],
+    };
+
+    upsertMessage(optimistic);
+    setInputText('');
+    setReplyTo(null);
+    setSending(true);
+
+    try {
       const res = await apiRequest<{ message: Message }>('/messages', {
         method: 'POST',
         body: JSON.stringify({
           conversationId: id,
+          clientMessageId,
           type: 'text',
           content: trimmed,
-          replyToMessageId: replyTo?.id ?? null,
+          replyToMessageId: pendingReply?.id ?? null,
         }),
       });
-      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
-      setInputText('');
-      setReplyTo(null);
+      upsertMessage(res.message);
       await refreshConversations();
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.clientMessageId !== clientMessageId));
+      setInputText(trimmed);
+      setReplyTo(pendingReply);
       setErrorMsg(err instanceof Error ? err.message : 'Unable to send message');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -424,6 +532,10 @@ export default function IndividualChatScreen() {
     }
   };
 
+  const peerMember = conversation?.type === 'direct'
+    ? conversation.members?.find((m) => m.userId !== user?.id)
+    : undefined;
+
   return (
     <KeyboardAvoidingView
       style={[styles.container, isDark && styles.darkBg]}
@@ -431,7 +543,31 @@ export default function IndividualChatScreen() {
       keyboardVerticalOffset={88}
     >
       {errorMsg ? <Text style={styles.errorBanner}>{errorMsg}</Text> : null}
-      {typingUser ? <Text style={styles.typingBanner}>{typingUser} {t.typing}</Text> : null}
+      {peerMember?.profile ? (
+        <View style={[styles.presenceStrip, isDark && styles.presenceStripDark]}>
+          <View
+            style={[
+              styles.presenceDot,
+              { backgroundColor: peerMember.profile.isOnline ? '#22C55E' : '#94A3B8' },
+            ]}
+          />
+          <Text style={styles.presenceText}>
+            {typingUser
+              ? `${typingUser} ${t.typing}`
+              : peerMember.profile.isOnline
+                ? t.online
+                : peerMember.profile.lastSeenAt
+                  ? `${t.lastSeen} ${new Date(peerMember.profile.lastSeenAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`
+                  : t.offline}
+            {peerMember.profile.phoneNumber ? ` · ${peerMember.profile.phoneNumber}` : ''}
+          </Text>
+        </View>
+      ) : typingUser ? (
+        <Text style={styles.typingBanner}>{typingUser} {t.typing}</Text>
+      ) : null}
 
       <FlatList
         data={messages}
@@ -440,7 +576,10 @@ export default function IndividualChatScreen() {
         ListEmptyComponent={<Text style={styles.empty}>{t.noMessages}</Text>}
         renderItem={({ item }) => {
           const isMine = item.senderId === user?.id;
-          const allRead = item.receipts?.some((r) => r.status === 'read');
+          const anyRead = item.receipts?.some((r) => r.userId !== user?.id && r.status === 'read');
+          const anyDelivered = item.receipts?.some(
+            (r) => r.userId !== user?.id && (r.status === 'delivered' || r.status === 'read'),
+          );
           return (
             <Pressable
               style={[
@@ -513,11 +652,15 @@ export default function IndividualChatScreen() {
                   {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </Text>
                 {isMine ? (
-                  <Ionicons
-                    name={allRead ? 'checkmark-done' : 'checkmark'}
-                    size={14}
-                    color={allRead ? '#0B6E4F' : '#64748B'}
-                  />
+                  item.deliveryStatus === 'sending' ? (
+                    <Ionicons name="time-outline" size={14} color="#64748B" />
+                  ) : anyRead ? (
+                    <Ionicons name="checkmark-done" size={14} color="#0B6E4F" />
+                  ) : anyDelivered ? (
+                    <Ionicons name="checkmark-done" size={14} color="#64748B" />
+                  ) : (
+                    <Ionicons name="checkmark" size={14} color="#64748B" />
+                  )
                 ) : null}
               </View>
               <View style={styles.quickActions}>
@@ -620,6 +763,10 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#ECE5DD' },
   darkBg: { backgroundColor: '#0B141A' },
   errorBanner: { backgroundColor: '#FEF2F2', color: '#DC2626', paddingHorizontal: 14, paddingVertical: 8, fontSize: 12 },
+  presenceStrip: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 6, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
+  presenceStripDark: { backgroundColor: '#111B21', borderBottomColor: '#1E293B' },
+  presenceDot: { width: 8, height: 8, borderRadius: 4 },
+  presenceText: { fontSize: 12, color: '#475569', fontWeight: '600' },
   typingBanner: { paddingHorizontal: 14, paddingVertical: 6, color: '#0B6E4F', fontSize: 12, fontWeight: '600' },
   list: { padding: 12, gap: 8 },
   empty: { textAlign: 'center', marginTop: 40, color: '#64748B' },

@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { isValidPhoneNumber } from '../../../../packages/shared/src/phone';
 import type { UserProfile } from '../../../../packages/shared/src/types';
 import { useApp } from '../../src/context/AppContext';
 import { apiRequest } from '../../src/lib/api';
@@ -20,6 +21,14 @@ export default function RegisterScreen() {
   const handleRegister = async () => {
     setError('');
     setNotice('');
+    if (!fullName.trim()) {
+      setError(`${t.fullName} required`);
+      return;
+    }
+    if (!isValidPhoneNumber(phoneNumber)) {
+      setError(t.invalidPhone);
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiRequest<{
@@ -28,7 +37,14 @@ export default function RegisterScreen() {
         verificationRequired?: boolean;
       }>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ email, password, username, fullName, phoneNumber, language }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          username: username.trim(),
+          fullName: fullName.trim(),
+          phoneNumber,
+          language,
+        }),
       });
       if (res.verificationRequired || !res.accessToken) {
         setNotice(t.verifyEmailNotice);
@@ -52,10 +68,18 @@ export default function RegisterScreen() {
       <View style={styles.form}>
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
-          placeholder={t.fullName}
+          placeholder={`${t.fullName} *`}
           placeholderTextColor="#94A3B8"
           value={fullName}
           onChangeText={setFullName}
+        />
+        <TextInput
+          style={[styles.input, isDark && styles.inputDark]}
+          placeholder={`${t.phoneNumber} * (+252615000001)`}
+          placeholderTextColor="#94A3B8"
+          keyboardType="phone-pad"
+          value={phoneNumber}
+          onChangeText={setPhoneNumber}
         />
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
@@ -64,14 +88,6 @@ export default function RegisterScreen() {
           autoCapitalize="none"
           value={username}
           onChangeText={setUsername}
-        />
-        <TextInput
-          style={[styles.input, isDark && styles.inputDark]}
-          placeholder={t.phoneNumber}
-          placeholderTextColor="#94A3B8"
-          keyboardType="phone-pad"
-          value={phoneNumber}
-          onChangeText={setPhoneNumber}
         />
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
@@ -84,7 +100,7 @@ export default function RegisterScreen() {
         />
         <TextInput
           style={[styles.input, isDark && styles.inputDark]}
-          placeholder={t.password}
+          placeholder={`${t.password} *`}
           placeholderTextColor="#94A3B8"
           secureTextEntry
           value={password}
@@ -94,6 +110,8 @@ export default function RegisterScreen() {
         <Pressable style={styles.submitBtn} onPress={handleRegister} disabled={submitting}>
           {submitting ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.submitText}>{t.register}</Text>}
         </Pressable>
+
+        <Text style={styles.note}>{t.testPhoneAuthNote}</Text>
 
         <Pressable onPress={() => router.replace('/(auth)/login')}>
           <Text style={styles.linkText}>{t.login}</Text>
@@ -124,4 +142,5 @@ const styles = StyleSheet.create({
   linkText: { color: '#0B6E4F', textAlign: 'center', marginTop: 12, fontWeight: '600' },
   error: { color: '#DC2626', marginBottom: 10, fontSize: 14 },
   notice: { color: '#0B6E4F', marginBottom: 10, fontSize: 14 },
+  note: { color: '#64748B', fontSize: 12, textAlign: 'center', marginTop: 4 },
 });

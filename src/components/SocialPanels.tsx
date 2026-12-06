@@ -286,14 +286,25 @@ export function CallsPanel({
 }: {
   onStartCall: (peerId: string, type: 'voice' | 'video', conversationId?: string) => Promise<void>;
 }) {
-  const { user, t } = useWebApp();
+  const { user, t, conversations } = useWebApp();
   const [calls, setCalls] = useState<CallRecord[]>([]);
-  const [contacts, setContacts] = useState<UserProfile[]>([]);
+  const knownPeers = React.useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const conv of conversations) {
+      for (const m of conv.members || []) {
+        if (m.userId !== user?.id && m.profile && !map.has(m.userId)) {
+          map.set(m.userId, m.profile);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [conversations, user?.id]);
 
   useEffect(() => {
     webApi<{ calls: CallRecord[] }>('/calls').then((r) => setCalls(r.calls)).catch(() => undefined);
-    webApi<{ users: UserProfile[] }>('/users/search').then((r) => setContacts(r.users)).catch(() => undefined);
   }, []);
+
+  const contacts = knownPeers;
 
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50 dark:bg-slate-950">
@@ -374,21 +385,67 @@ export function ContactsAndSearchPanel({ mode }: { mode: 'contacts' | 'search' }
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [searchedPhoneNotFound, setSearchedPhoneNotFound] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
   const [joinErr, setJoinErr] = useState('');
 
   useEffect(() => {
-    webApi<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(query)}`)
-      .then((r) => setUsers(r.users))
-      .catch(() => undefined);
-
-    if (mode === 'search' && query.trim()) {
-      webApi<{ messages: Message[] }>(`/messages/search?q=${encodeURIComponent(query)}`)
-        .then((r) => setMessages(r.messages))
-        .catch(() => undefined);
-    } else {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setUsers([]);
       setMessages([]);
+      setSearchedPhoneNotFound(false);
+      return;
     }
+
+    let cancelled = false;
+    setSearching(true);
+    const digits = trimmed.replace(/\D/g, '');
+
+    if (mode === 'contacts') {
+      if (digits.length >= 6) {
+        webApi<{ user: UserProfile | null; registered: boolean }>(
+          `/users/search-by-phone?phone=${encodeURIComponent(trimmed)}`,
+        )
+          .then((r) => {
+            if (cancelled) return;
+            setUsers(r.user ? [r.user] : []);
+            setSearchedPhoneNotFound(!r.registered);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (!cancelled) setSearching(false);
+          });
+      } else {
+        setUsers([]);
+        setSearchedPhoneNotFound(false);
+        setSearching(false);
+      }
+      setMessages([]);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    Promise.all([
+      webApi<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(trimmed)}`),
+      webApi<{ messages: Message[] }>(`/messages/search?q=${encodeURIComponent(trimmed)}`),
+    ])
+      .then(([uRes, mRes]) => {
+        if (cancelled) return;
+        setUsers(uRes.users);
+        setMessages(mRes.messages);
+        setSearchedPhoneNotFound(digits.length >= 7 && uRes.users.length === 0);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSearching(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [mode, query]);
 
   const startDirect = async (peerUserId: string) => {
@@ -425,14 +482,20 @@ export function ContactsAndSearchPanel({ mode }: { mode: 'contacts' | 'search' }
   return (
     <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-50 dark:bg-slate-950">
       <div className="max-w-3xl mx-auto space-y-5">
-        <div className="flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
-          <Search className="w-4 h-4 text-slate-400" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t.searchPlaceholder}
-            className="flex-1 bg-transparent text-sm focus:outline-none"
-          />
+        <div className="space-y-1.5">
+          {mode === 'contacts' ? (
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">{t.searchByPhone}</h2>
+          ) : null}
+          <div className="flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+            <Search className="w-4 h-4 text-slate-400" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              type={mode === 'contacts' ? 'tel' : 'text'}
+              placeholder={mode === 'contacts' ? t.phoneSearchPlaceholder : t.searchPlaceholder}
+              className="flex-1 bg-transparent text-sm focus:outline-none"
+            />
+          </div>
         </div>
 
         {mode === 'contacts' ? (
@@ -460,16 +523,22 @@ export function ContactsAndSearchPanel({ mode }: { mode: 'contacts' | 'search' }
         ) : null}
 
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          <div className="px-5 py-3 text-xs font-semibold text-slate-500">{t.contacts}</div>
-          {users.length === 0 ? (
-            <p className="p-6 text-center text-sm text-slate-500">{t.noResults}</p>
+          <div className="px-5 py-3 text-xs font-semibold text-slate-500">
+            {mode === 'contacts' ? t.searchByPhone : t.contacts}
+          </div>
+          {searching ? (
+            <p className="p-6 text-center text-sm text-slate-500">{t.loading}</p>
+          ) : !query.trim() ? (
+            <p className="p-6 text-center text-sm text-slate-500">{t.enterPhoneToSearch}</p>
+          ) : users.length === 0 ? (
+            <p className="p-6 text-center text-sm text-slate-500">
+              {searchedPhoneNotFound ? t.phoneNotRegistered : t.noResults}
+            </p>
           ) : (
             users.map((u) => (
-              <button
+              <div
                 key={u.id}
-                type="button"
-                onClick={() => void startDirect(u.id)}
-                className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/60"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-full bg-[#0B6E4F] text-white font-bold text-xs flex items-center justify-center shrink-0">
@@ -477,13 +546,19 @@ export function ContactsAndSearchPanel({ mode }: { mode: 'contacts' | 'search' }
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{u.fullName}</p>
-                    <p className="text-xs text-slate-500 truncate">@{u.username} · {u.bio}</p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {u.phoneNumber || `@${u.username}`} · {u.isOnline ? t.online : t.offline}
+                    </p>
                   </div>
                 </div>
-                <span className="text-xs font-medium text-[#0B6E4F] dark:text-emerald-400 shrink-0">
-                  {u.isOnline ? t.online : t.offline}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void startDirect(u.id)}
+                  className="px-3.5 py-2 rounded-xl bg-[#0B6E4F] hover:bg-[#074F38] text-white text-xs font-semibold shrink-0"
+                >
+                  {t.startChat}
+                </button>
+              </div>
             ))
           )}
         </div>

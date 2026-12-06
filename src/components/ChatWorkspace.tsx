@@ -4,6 +4,7 @@ import {
   Ban,
   Check,
   CheckCheck,
+  Clock,
   Copy,
   Download,
   Edit3,
@@ -59,14 +60,32 @@ export function ChatWorkspace({
   const [showChatSearch, setShowChatSearch] = useState(false);
   const [showGroupDrawer, setShowGroupDrawer] = useState(false);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [groupUserSearch, setGroupUserSearch] = useState('');
   const [recording, setRecording] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const upsertMessage = useCallback((incoming: Message) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex(
+        (m) =>
+          m.id === incoming.id ||
+          (Boolean(incoming.clientMessageId) && m.clientMessageId === incoming.clientMessageId),
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = incoming;
+        return next;
+      }
+      return [...prev, incoming].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    });
+  }, []);
 
   const loadChat = useCallback(async () => {
     if (!selectedConversationId) {
@@ -116,11 +135,42 @@ export function ChatWorkspace({
 
     socket.emit('conversation:join', { conversationId: selectedConversationId });
 
+    const onConnectOrSync = () => {
+      socket.emit('conversation:join', { conversationId: selectedConversationId });
+      void loadChat();
+    };
+
+    const onMessagesSync = (payload: { conversationIds?: string[] }) => {
+      if (!payload?.conversationIds || payload.conversationIds.includes(selectedConversationId)) {
+        void loadChat();
+      }
+    };
+
+    const onPresence = (payload: { userId: string; isOnline: boolean; lastSeenAt: string }) => {
+      setConversation((prev) =>
+        prev
+          ? {
+              ...prev,
+              members: prev.members?.map((m) =>
+                m.userId === payload.userId && m.profile
+                  ? {
+                      ...m,
+                      profile: {
+                        ...m.profile,
+                        isOnline: payload.isOnline,
+                        lastSeenAt: payload.lastSeenAt,
+                      },
+                    }
+                  : m,
+              ),
+            }
+          : prev,
+      );
+    };
+
     const onNew = (payload: { message: Message }) => {
       if (payload.message.conversationId !== selectedConversationId) return;
-      setMessages((prev) =>
-        prev.some((m) => m.id === payload.message.id) ? prev : [...prev, payload.message],
-      );
+      upsertMessage(payload.message);
       if (payload.message.senderId !== user?.id) {
         webApi(`/messages/${payload.message.id}/receipts`, {
           method: 'POST',
@@ -161,6 +211,9 @@ export function ChatWorkspace({
       }
     };
 
+    socket.on('connect', onConnectOrSync);
+    socket.on('messages:sync', onMessagesSync);
+    socket.on('presence:update', onPresence);
     socket.on('message:new', onNew);
     socket.on('message:updated', onUpdated);
     socket.on('message:receipt', onReceipt);
@@ -168,13 +221,16 @@ export function ChatWorkspace({
     socket.on('conversation:updated', onConvUpdated);
 
     return () => {
+      socket.off('connect', onConnectOrSync);
+      socket.off('messages:sync', onMessagesSync);
+      socket.off('presence:update', onPresence);
       socket.off('message:new', onNew);
       socket.off('message:updated', onUpdated);
       socket.off('message:receipt', onReceipt);
       socket.off('typing:update', onTyping);
       socket.off('conversation:updated', onConvUpdated);
     };
-  }, [selectedConversationId, user?.id]);
+  }, [loadChat, selectedConversationId, upsertMessage, user?.id]);
 
   if (!selectedConversationId) {
     return (
@@ -206,12 +262,13 @@ export function ChatWorkspace({
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = inputText.trim();
-    if (!trimmed || !selectedConversationId) return;
+    if (!trimmed || !selectedConversationId || sending || !user) return;
     setErrorMsg('');
     getWebSocket()?.emit('typing:stop', { conversationId: selectedConversationId });
 
-    try {
-      if (editingMsg) {
+    if (editingMsg) {
+      setSending(true);
+      try {
         const res = await webApi<{ message: Message }>(`/messages/${editingMsg.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ content: trimmed }),
@@ -219,24 +276,64 @@ export function ChatWorkspace({
         setMessages((prev) => prev.map((m) => (m.id === res.message.id ? res.message : m)));
         setEditingMsg(null);
         setInputText('');
-        return;
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to edit message');
+      } finally {
+        setSending(false);
       }
+      return;
+    }
 
+    const clientMessageId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `msg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const nowIso = new Date().toISOString();
+    const optimistic: Message = {
+      id: `pending_${clientMessageId}`,
+      clientMessageId,
+      deliveryStatus: 'sending',
+      conversationId: selectedConversationId,
+      senderId: user.id,
+      type: 'text',
+      content: trimmed,
+      replyToMessageId: replyTo?.id ?? null,
+      forwardedFromMessageId: null,
+      isEdited: false,
+      isDeleted: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      sender: user,
+      replyToMessage: replyTo,
+      receipts: [],
+    };
+
+    upsertMessage(optimistic);
+    setInputText('');
+    const pendingReplyTo = replyTo;
+    setReplyTo(null);
+    setSending(true);
+
+    try {
       const res = await webApi<{ message: Message }>('/messages', {
         method: 'POST',
         body: JSON.stringify({
           conversationId: selectedConversationId,
+          clientMessageId,
           type: 'text',
           content: trimmed,
-          replyToMessageId: replyTo?.id ?? null,
+          replyToMessageId: pendingReplyTo?.id ?? null,
         }),
       });
-      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
-      setInputText('');
-      setReplyTo(null);
+      upsertMessage(res.message);
       await refreshConversations();
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.clientMessageId !== clientMessageId));
+      setInputText(trimmed);
+      setReplyTo(pendingReplyTo);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to send message');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -409,14 +506,18 @@ export function ChatWorkspace({
     }
   };
 
-  const openGroupPanel = async () => {
+  const openGroupPanel = () => {
     setShowGroupDrawer(true);
-    try {
-      const res = await webApi<{ users: UserProfile[] }>('/users/search');
-      setAllUsers(res.users);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load users');
+    setGroupUserSearch('');
+    const map = new Map<string, UserProfile>();
+    for (const c of conversations) {
+      for (const m of c.members || []) {
+        if (m.userId !== user?.id && m.profile && !map.has(m.userId)) {
+          map.set(m.userId, m.profile);
+        }
+      }
     }
+    setAllUsers(Array.from(map.values()));
   };
 
   const forwardToConversation = async (targetConvId: string) => {
@@ -688,12 +789,14 @@ export function ChatWorkspace({
                       {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                     {isMine ? (
-                      anyRead ? (
-                        <CheckCheck className="w-3.5 h-3.5 text-[#0B6E4F] dark:text-emerald-300" />
+                      msg.deliveryStatus === 'sending' ? (
+                        <Clock className="w-3.5 h-3.5 opacity-70" aria-label={t.sending} />
+                      ) : anyRead ? (
+                        <CheckCheck className="w-3.5 h-3.5 text-[#0B6E4F] dark:text-emerald-300" aria-label={t.read} />
                       ) : anyDelivered ? (
-                        <CheckCheck className="w-3.5 h-3.5" />
+                        <CheckCheck className="w-3.5 h-3.5" aria-label={t.delivered} />
                       ) : (
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5" aria-label={t.sent} />
                       )
                     ) : null}
                   </div>
@@ -991,8 +1094,22 @@ export function ChatWorkspace({
             </div>
 
             {isGroupAdmin ? (
-              <div>
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-2">{t.addMember}</h4>
+              <div className="space-y-2">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">{t.addMember}</h4>
+                <input
+                  value={groupUserSearch}
+                  onChange={async (e) => {
+                    const val = e.target.value;
+                    setGroupUserSearch(val);
+                    if (!val.trim()) return;
+                    const res = await webApi<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(val)}`).catch(
+                      () => ({ users: [] }),
+                    );
+                    setAllUsers(res.users);
+                  }}
+                  placeholder={t.phoneSearchPlaceholder}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                />
                 <div className="max-h-40 overflow-y-auto space-y-1">
                   {allUsers
                     .filter((u) => !conversation.members?.some((m) => m.userId === u.id))

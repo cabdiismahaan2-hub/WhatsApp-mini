@@ -9,7 +9,7 @@ import { apiRequest } from '../../src/lib/api';
 export default function GroupDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { user, t, isDark, refreshConversations } = useApp();
+  const { user, conversations, t, isDark, refreshConversations } = useApp();
   const [group, setGroup] = useState<Conversation | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -32,10 +32,31 @@ export default function GroupDetailsScreen() {
 
   useEffect(() => {
     if (!showAddModal) return;
-    apiRequest<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(searchQuery)}`)
-      .then((res) => setCandidates(res.users))
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      const known = new Map<string, UserProfile>();
+      for (const conv of conversations) {
+        for (const m of conv.members || []) {
+          if (m.userId !== user?.id && m.profile) {
+            known.set(m.userId, m.profile);
+          }
+        }
+      }
+      setCandidates(Array.from(known.values()));
+      return;
+    }
+
+    let cancelled = false;
+    apiRequest<{ users: UserProfile[] }>(`/users/search?q=${encodeURIComponent(trimmed)}`)
+      .then((res) => {
+        if (!cancelled) setCandidates(res.users);
+      })
       .catch(() => undefined);
-  }, [searchQuery, showAddModal]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversations, searchQuery, showAddModal, user?.id]);
 
   const myRole = group?.members?.find((m) => m.userId === user?.id)?.role;
   const isAdmin = myRole === 'owner' || myRole === 'admin';
