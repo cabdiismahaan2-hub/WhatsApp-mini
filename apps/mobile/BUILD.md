@@ -9,3 +9,6 @@ After a successful run:
 4. Extract the ZIP and install the APK on an Android phone.
 
 The workflow uses the production Railway API and Supabase project URL. For Supabase-backed mobile features, configure the repository Actions variable `EXPO_PUBLIC_SUPABASE_ANON_KEY` with the Supabase publishable key. Do not use the service-role/secret key in a mobile build.
+
+
+The APK build uses the Android SDK already installed on the GitHub-hosted runner and accepts SDK licenses non-interactively.
