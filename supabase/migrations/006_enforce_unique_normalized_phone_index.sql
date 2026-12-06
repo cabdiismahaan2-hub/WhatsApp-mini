@@ -193,3 +193,9 @@ BEGIN
   LIMIT 1;
 END;
 $$;
+
+-- 6. Restrict the phone lookup RPC to signed-in app users only.
+-- SECURITY DEFINER bypasses table RLS, so EXECUTE must not remain granted to PUBLIC/anon.
+REVOKE ALL ON FUNCTION public.find_user_by_phone(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.find_user_by_phone(TEXT) FROM anon;
+GRANT EXECUTE ON FUNCTION public.find_user_by_phone(TEXT) TO authenticated;
