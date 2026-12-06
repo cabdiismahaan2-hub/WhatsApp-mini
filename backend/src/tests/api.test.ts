@@ -207,6 +207,41 @@ describe('Isku Xidhka Bulshada — Backend Integration & Security Suite', () => 
     assert.ok(regPhoneOnly.data.user.username.length >= 3);
   });
 
+  it('rejects duplicate normalized phone numbers on registration and profile updates with 409', async () => {
+    // Exact normalized match
+    const exactDup = await api<{ error: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: 'Duplicate Exact',
+        phoneNumber: '+252615000001',
+        password: 'StrongPassword123!',
+      }),
+    });
+    assert.equal(exactDup.status, 409);
+    assert.match(exactDup.data.error, /phone number/i);
+
+    // Formatting and 00-prefix variations of the same normalized number
+    const formattedDup = await api<{ error: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: 'Duplicate Formatted',
+        phoneNumber: '00252 (615) 000-001',
+        password: 'StrongPassword123!',
+      }),
+    });
+    assert.equal(formattedDup.status, 409);
+    assert.match(formattedDup.data.error, /phone number/i);
+
+    // Updating another user profile to an existing normalized phone number is also rejected
+    const profilePhoneConflict = await api<{ error: string }>('/users/me', {
+      method: 'PATCH',
+      token: userBToken,
+      body: JSON.stringify({ phoneNumber: '00252-615-000001' }),
+    });
+    assert.equal(profilePhoneConflict.status, 409);
+    assert.match(profilePhoneConflict.data.error, /phone number/i);
+  });
+
   it('authenticates login by phone number or email and protects user directory privacy', async () => {
     const unauth = await api('/auth/me');
     assert.equal(unauth.status, 401);
