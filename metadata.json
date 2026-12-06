@@ -1,0 +1,6 @@
+{
+  "name": "Isku Xidhka Bulshada",
+  "description": "Barnaamij isgaarsiin iyo wada-sheekeysi casri ah oo u heellan bulshada — fariimo degdeg ah, kooxo, maqaallo xaalad, iyo wicitaano cod iyo muuqaal ah.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

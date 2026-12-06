@@ -1,0 +1,40 @@
+name: CI — Isku Xidhka Bulshada
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck (web, backend, shared)
+        run: npm run lint
+
+      - name: Run backend integration and security tests
+        run: npm test
+
+      - name: Build production web client
+        run: npm run build
+
+      - name: Verify standalone Railway backend build
+        working-directory: backend
+        run: |
+          npm ci
+          npm run lint
+          npm run build
